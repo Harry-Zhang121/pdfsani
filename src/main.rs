@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use log::{error, info};
 
 use pdfsani::error::{PdfsaniError, Result};
+use pdfsani::sanitizer::sanitize_pdf_structure;
 
 /// PDF Prompt Injection Sanitizer
 ///
@@ -191,17 +192,40 @@ fn run_extract(
     let pdf_data = read_input(input)?;
     info!("Successfully read {} bytes of PDF data", pdf_data.len());
 
-    // TODO: Phase 2-4 implementation
-    // 1. Sanitize PDF structure
-    // 2. Extract text
-    // 3. Filter characters
-    // 4. Apply datamarking if enabled
-    // 5. Format output
+    // Phase 2: Sanitize PDF structure
+    let (sanitized_data, stats) = sanitize_pdf_structure(&pdf_data)?;
 
-    // Placeholder: just output a message
+    info!(
+        "Sanitization stats: metadata_removed={}, forms_removed={}, annotations_removed={}, hidden_layers_removed={}",
+        stats.metadata_removed,
+        stats.forms_removed,
+        stats.annotations_removed,
+        stats.hidden_layers_removed
+    );
+
+    // TODO: Phase 3-4 implementation
+    // 1. Extract text from sanitized PDF
+    // 2. Filter characters
+    // 3. Apply datamarking if enabled
+    // 4. Format output
+
+    // Placeholder: output sanitization stats
     let placeholder_output = format!(
-        "PDF sanitization not yet implemented.\nRead {} bytes from input.\n",
-        pdf_data.len()
+        "PDF structure sanitized.\n\
+        Original size: {} bytes\n\
+        Sanitized size: {} bytes\n\
+        Metadata removed: {}\n\
+        Forms removed: {}\n\
+        Annotations removed: {}\n\
+        Hidden layers removed: {}\n\
+        \n\
+        (Text extraction not yet implemented - Phase 3)\n",
+        pdf_data.len(),
+        sanitized_data.len(),
+        stats.metadata_removed,
+        stats.forms_removed,
+        stats.annotations_removed,
+        stats.hidden_layers_removed
     );
 
     write_output(output, placeholder_output.as_bytes())?;
@@ -223,12 +247,19 @@ fn run_clean(input: &str, output: Option<&std::path::Path>) -> Result<()> {
     let pdf_data = read_input(input)?;
     info!("Successfully read {} bytes of PDF data", pdf_data.len());
 
-    // TODO: Phase 2 and 5 implementation
-    // 1. Sanitize PDF structure
-    // 2. Rebuild PDF with visual content preserved
+    // Sanitize PDF structure
+    let (sanitized_data, stats) = sanitize_pdf_structure(&pdf_data)?;
 
-    // Placeholder: just copy the input to output
-    write_output(Some(output_path), &pdf_data)?;
+    info!(
+        "Sanitization stats: metadata_removed={}, forms_removed={}, annotations_removed={}, hidden_layers_removed={}",
+        stats.metadata_removed,
+        stats.forms_removed,
+        stats.annotations_removed,
+        stats.hidden_layers_removed
+    );
+
+    // Write sanitized PDF to output
+    write_output(Some(output_path), &sanitized_data)?;
 
     info!("Clean command completed successfully");
     Ok(())

@@ -154,11 +154,11 @@ pdfsani extract input.pdf -v -o clean.txt
 **Completed**: `c6af6ea`
 
 ### 阶段 2: PDF 结构级清洗
-- [ ] 加载 PDF 并构建对象树 (带日志输出)
-- [ ] 实现元数据删除 (/Info, /Metadata, XMP)
-- [ ] 实现表单 (/AcroForm) 删除
-- [ ] 实现书签、批注删除
-- [ ] 实现隐藏图层 (OCG /OFF) 删除
+- [x] 加载 PDF 并构建对象树 (带日志输出)
+- [x] 实现元数据删除 (/Info, /Metadata, XMP)
+- [x] 实现表单 (/AcroForm) 删除
+- [x] 实现书签、批注删除
+- [x] 实现隐藏图层 (OCG /OFF) 删除
 
 ### 阶段 3: 文本提取 & 字符净化
 - [ ] 从内容流提取可见文本
