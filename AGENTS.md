@@ -145,11 +145,13 @@ pdfsani extract input.pdf -v -o clean.txt
 ## 实现阶段
 
 ### 阶段 1: 项目骨架 & 基础 CLI + 日志系统
-- [ ] 初始化 Rust 项目 (`cargo init`)
-- [ ] 配置依赖
-- [ ] 实现基本 CLI 结构 (子命令: `extract`, `clean`)
-- [ ] 实现 `-v/--verbose` 日志模式
-- [ ] 实现 stdin 和文件输入支持
+- [x] 初始化 Rust 项目 (`cargo init`)
+- [x] 配置依赖
+- [x] 实现基本 CLI 结构 (子命令: `extract`, `clean`)
+- [x] 实现 `-v/--verbose` 日志模式
+- [x] 实现 stdin 和文件输入支持
+
+**Completed**: `c6af6ea`
 
 ### 阶段 2: PDF 结构级清洗
 - [ ] 加载 PDF 并构建对象树 (带日志输出)
