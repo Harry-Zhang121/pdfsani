@@ -250,10 +250,12 @@ python reference_toolkit/pdf_injector.py test.pdf -t ocg -p "FLAG" -o test_ocg.p
 **Completed**: `24e7fbc`
 
 ### 阶段 3: 文本提取 & 字符净化
-- [ ] 从内容流提取可见文本
-- [ ] 实现完整字符黑名单过滤
-- [ ] 实现 NFKC 标准化
-- [ ] 记录过滤掉的字符数量和类型
+- [x] 从内容流提取可见文本
+- [x] 实现完整字符黑名单过滤
+- [x] 实现 NFKC 标准化
+- [x] 记录过滤掉的字符数量和类型
+
+**Completed**: `d326b2a`
 
 ### 阶段 4: Datamarking & 输出
 - [ ] 实现 Spotlighting 数据标记功能（随机生成5个标点符号，首尾包裹）
