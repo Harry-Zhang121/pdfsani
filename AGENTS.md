@@ -160,6 +160,8 @@ pdfsani extract input.pdf -v -o clean.txt
 - [x] 实现书签、批注删除
 - [x] 实现隐藏图层 (OCG /OFF) 删除
 
+**Completed**: `24e7fbc`
+
 ### 阶段 3: 文本提取 & 字符净化
 - [ ] 从内容流提取可见文本
 - [ ] 实现完整字符黑名单过滤
