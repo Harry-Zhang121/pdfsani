@@ -1,0 +1,235 @@
+//! pdfsani - PDF Prompt Injection Sanitizer
+//!
+//! CLI tool for sanitizing PDF files before feeding them to LLM/RAG pipelines.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use log::{error, info};
+
+use pdfsani::error::{PdfsaniError, Result};
+
+/// PDF Prompt Injection Sanitizer
+///
+/// A deterministic tool for sanitizing PDF files before feeding them to
+/// LLM/RAG pipelines, preventing indirect prompt injection attacks.
+#[derive(Parser, Debug)]
+#[command(name = "pdfsani")]
+#[command(author, version, about, long_about = None)]
+#[command(propagate_version = true)]
+struct Cli {
+    /// Enable verbose logging output
+    #[arg(short, long, global = true)]
+    verbose: bool,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Extract sanitized text from a PDF file
+    Extract {
+        /// Input PDF file path, use "-" to read from stdin
+        #[arg(value_name = "INPUT")]
+        input: String,
+
+        /// Output file path (stdout if not specified)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        format: Format,
+
+        /// Enable datamarking (wrap text with random punctuation boundaries)
+        #[arg(long)]
+        datamark: bool,
+    },
+
+    /// Clean a PDF file and output sanitized PDF
+    Clean {
+        /// Input PDF file path, use "-" to read from stdin
+        #[arg(value_name = "INPUT")]
+        input: String,
+
+        /// Output PDF file path (required)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+}
+
+/// Output format for the extract command
+#[derive(Debug, Clone, Copy, ValueEnum, Default)]
+enum Format {
+    /// Plain text output
+    #[default]
+    Text,
+    /// JSON output with metadata
+    Json,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    // Initialize logging
+    init_logger(cli.verbose);
+
+    // Run the appropriate command
+    let result = match cli.command {
+        Commands::Extract {
+            input,
+            output,
+            format,
+            datamark,
+        } => run_extract(&input, output.as_deref(), format, datamark),
+        Commands::Clean { input, output } => run_clean(&input, output.as_deref()),
+    };
+
+    // Handle result
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            error!("{}", e);
+            eprintln!("Error: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Initialize the logger based on verbosity setting
+fn init_logger(verbose: bool) {
+    let env = env_logger::Env::default();
+
+    if verbose {
+        env_logger::Builder::from_env(env)
+            .filter_level(log::LevelFilter::Info)
+            .target(env_logger::Target::Stderr)
+            .format(|buf, record| {
+                writeln!(
+                    buf,
+                    "[{}] {}",
+                    record.level(),
+                    record.args()
+                )
+            })
+            .init();
+    } else {
+        env_logger::Builder::from_env(env)
+            .filter_level(log::LevelFilter::Error)
+            .target(env_logger::Target::Stderr)
+            .init();
+    }
+}
+
+/// Read input from file or stdin
+fn read_input(input: &str) -> Result<Vec<u8>> {
+    if input == "-" {
+        info!("Reading PDF from stdin");
+        let mut buffer = Vec::new();
+        io::stdin()
+            .read_to_end(&mut buffer)
+            .map_err(PdfsaniError::StdinError)?;
+        info!("Read {} bytes from stdin", buffer.len());
+        Ok(buffer)
+    } else {
+        let path = PathBuf::from(input);
+        info!("Reading PDF from file: {}", path.display());
+
+        if !path.exists() {
+            return Err(PdfsaniError::FileNotFound(path));
+        }
+
+        let buffer = fs::read(&path).map_err(|e| PdfsaniError::ReadError {
+            path: path.clone(),
+            source: e,
+        })?;
+
+        info!("Read {} bytes from file", buffer.len());
+        Ok(buffer)
+    }
+}
+
+/// Write output to file or stdout
+fn write_output(output: Option<&std::path::Path>, data: &[u8]) -> Result<()> {
+    match output {
+        Some(path) => {
+            info!("Writing output to file: {}", path.display());
+            fs::write(path, data).map_err(|e| PdfsaniError::WriteError {
+                path: path.to_path_buf(),
+                source: e,
+            })?;
+            info!("Wrote {} bytes to file", data.len());
+        }
+        None => {
+            info!("Writing output to stdout");
+            io::stdout()
+                .write_all(data)
+                .map_err(PdfsaniError::StdoutError)?;
+        }
+    }
+    Ok(())
+}
+
+/// Run the extract command
+fn run_extract(
+    input: &str,
+    output: Option<&std::path::Path>,
+    format: Format,
+    datamark: bool,
+) -> Result<()> {
+    info!("Starting extract command");
+    info!("Input: {}", input);
+    info!("Output: {:?}", output);
+    info!("Format: {:?}", format);
+    info!("Datamark: {}", datamark);
+
+    // Read input PDF
+    let pdf_data = read_input(input)?;
+    info!("Successfully read {} bytes of PDF data", pdf_data.len());
+
+    // TODO: Phase 2-4 implementation
+    // 1. Sanitize PDF structure
+    // 2. Extract text
+    // 3. Filter characters
+    // 4. Apply datamarking if enabled
+    // 5. Format output
+
+    // Placeholder: just output a message
+    let placeholder_output = format!(
+        "PDF sanitization not yet implemented.\nRead {} bytes from input.\n",
+        pdf_data.len()
+    );
+
+    write_output(output, placeholder_output.as_bytes())?;
+
+    info!("Extract command completed successfully");
+    Ok(())
+}
+
+/// Run the clean command
+fn run_clean(input: &str, output: Option<&std::path::Path>) -> Result<()> {
+    info!("Starting clean command");
+    info!("Input: {}", input);
+    info!("Output: {:?}", output);
+
+    // Output is required for clean command
+    let output_path = output.ok_or(PdfsaniError::OutputRequired)?;
+
+    // Read input PDF
+    let pdf_data = read_input(input)?;
+    info!("Successfully read {} bytes of PDF data", pdf_data.len());
+
+    // TODO: Phase 2 and 5 implementation
+    // 1. Sanitize PDF structure
+    // 2. Rebuild PDF with visual content preserved
+
+    // Placeholder: just copy the input to output
+    write_output(Some(output_path), &pdf_data)?;
+
+    info!("Clean command completed successfully");
+    Ok(())
+}

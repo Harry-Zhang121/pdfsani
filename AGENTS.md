@@ -1,0 +1,181 @@
+# PDF Prompt Sanitizer (pdfsani) - 项目设计文档
+
+## 项目概述
+
+`pdfsani` 是一款极其轻量、极速且具备绝对确定性的命令行界面（CLI）工具。其核心目标是在将 PDF 文件内容提交给大语言模型（LLM）或检索增强生成（RAG）管道之前，彻底清除潜在的间接提示词注入（Indirect Prompt Injection）攻击载荷。
+
+本项目坚持"零信任"和"确定性"原则，通过物理级别的文件结构截肢和严格的字符黑名单机制，确保输出文本对 AI 系统具有 100% 的安全性。
+
+---
+
+## Agent 规则
+
+> **重要**: 每当一个 agent 完成了一个阶段，必须在该阶段下标注实现的 git commit hash。格式为：
+> ```
+> **Completed**: `<commit-hash>`
+> ```
+
+---
+
+## 技术栈
+
+- **核心语言**: Rust
+- **PDF 解析**: `lopdf` (v0.38.0+)
+- **字符处理**: `unicode-normalization` (NFKC 标准化)
+- **模式匹配**: `regex`, `aho-corasick`
+- **CLI 框架**: `clap`
+- **日志**: `log`, `env_logger`
+- **序列化**: `serde`, `serde_json`
+
+---
+
+## CLI 设计
+
+### 命令名称
+`pdfsani`
+
+### 子命令
+
+| 命令 | 功能 |
+|------|------|
+| `extract` | 提取清洗后的文本 |
+| `clean` | 输出清洗后的 PDF |
+
+### 参数
+
+| 参数 | 说明 |
+|------|------|
+| `-o, --output <FILE>` | 输出文件路径（省略则输出到 stdout） |
+| `--format <FORMAT>` | 输出格式：`text`（默认）或 `json` |
+| `--datamark` | 启用首尾数据标记包裹 |
+| `-v, --verbose` | 显示详细处理日志 |
+| `-h, --help` | 显示帮助信息 |
+| `-V, --version` | 显示版本号 |
+
+### 使用示例
+
+```bash
+# 提取并清洗为纯文本
+pdfsani extract input.pdf -o clean.txt
+
+# 提取为 JSON 格式
+pdfsani extract input.pdf --format json -o result.json
+
+# 清洗并重建 PDF
+pdfsani clean input.pdf -o sanitized.pdf
+
+# 开启 datamark（程序自动生成5个随机标点符号包裹文本首尾）
+pdfsani extract input.pdf --datamark -o safe.txt
+
+# 从 stdin 读取
+cat input.pdf | pdfsani extract - -o clean.txt
+
+# 输出到 stdout
+pdfsani extract input.pdf
+
+# Verbose 模式
+pdfsani extract input.pdf -v -o clean.txt
+```
+
+---
+
+## 核心功能
+
+### 1. 结构级截肢 (Level 3 CDR)
+- 删除元数据字典 (/Info, /Metadata, XMP)
+- 删除表单 (/AcroForm)
+- 删除书签、批注
+- 删除隐藏图层 (OCG /OFF)
+
+### 2. 字符级净化（默认全面过滤）
+
+| 字符类别 | Unicode 范围 | 说明 |
+|----------|--------------|------|
+| 零宽字符 | U+200B-U+200F, U+2060, U+FEFF | 不可见但可被解析 |
+| Unicode 标签块 | U+E0000-U+E007F | 可用于隐藏信息 |
+| RTL/双向控制字符 | U+202A-U+202E, U+2066-U+2069 | 可覆盖文本显示顺序 |
+| 私有使用区 (PUA) | U+E000-U+F8FF | 可用于绕过检测 |
+| C0 控制字符 | U+0000-U+001F (保留 \n \r \t) | 可注入特殊指令 |
+| C1 控制字符 | U+0080-U+009F | 不可见但可能被解析 |
+
+### 3. NFKC 标准化
+- 自动转换同形异义字为标准 ASCII
+- 全角字符转换为半角
+
+### 4. Datamarking (可选)
+- 程序运行时随机生成 5 个不常用标点符号组成的序列
+- 仅在文本首尾各插入一次，形成数据边界标记
+- JSON 输出包含所用的 datamark 值
+
+---
+
+## 输出格式
+
+### 纯文本输出
+清洗后的纯文本内容。
+
+### JSON 输出
+```json
+{
+  "success": true,
+  "text": "清洗后的文本内容...",
+  "removed": {
+    "metadata": true,
+    "forms": 2,
+    "annotations": 5,
+    "hidden_layers": 1
+  },
+  "processing_time_ms": 42,
+  "datamark": "§¶†‡※"
+}
+```
+
+### PDF 输出 (clean 子命令)
+保留所有可视内容（图片、矢量图形、字体），移除危险结构后重新打包。
+
+---
+
+## 错误处理
+
+- 遇到损坏或加密的 PDF 文件时，立即报错并以非零退出码终止
+- 错误信息输出到 stderr
+
+---
+
+## 实现阶段
+
+### 阶段 1: 项目骨架 & 基础 CLI + 日志系统
+- [ ] 初始化 Rust 项目 (`cargo init`)
+- [ ] 配置依赖
+- [ ] 实现基本 CLI 结构 (子命令: `extract`, `clean`)
+- [ ] 实现 `-v/--verbose` 日志模式
+- [ ] 实现 stdin 和文件输入支持
+
+### 阶段 2: PDF 结构级清洗
+- [ ] 加载 PDF 并构建对象树 (带日志输出)
+- [ ] 实现元数据删除 (/Info, /Metadata, XMP)
+- [ ] 实现表单 (/AcroForm) 删除
+- [ ] 实现书签、批注删除
+- [ ] 实现隐藏图层 (OCG /OFF) 删除
+
+### 阶段 3: 文本提取 & 字符净化
+- [ ] 从内容流提取可见文本
+- [ ] 实现完整字符黑名单过滤
+- [ ] 实现 NFKC 标准化
+- [ ] 记录过滤掉的字符数量和类型
+
+### 阶段 4: Datamarking & 输出
+- [ ] 实现 Spotlighting 数据标记功能（随机生成5个标点符号，首尾包裹）
+- [ ] 实现纯文本输出
+- [ ] 实现 JSON 输出 (状态、文本、移除报告、耗时)
+
+### 阶段 5: PDF 重建输出
+- [ ] 保留可视内容 (图片、矢量图、字体)
+- [ ] 移除危险结构后重新打包 PDF
+- [ ] 实现 `clean` 子命令输出清洗后的 PDF 文件
+
+### 阶段 6: 测试 & 完善
+- [ ] 使用提供的样本进行测试
+- [ ] 编写单元测试
+- [ ] 错误处理完善
+- [ ] 性能优化

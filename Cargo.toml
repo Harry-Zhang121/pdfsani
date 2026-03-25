@@ -1,0 +1,42 @@
+[package]
+name = "pdfsani"
+version = "0.1.0"
+edition = "2021"
+description = "A deterministic PDF prompt injection sanitizer for LLM/RAG pipelines"
+license = "MIT"
+authors = ["Harry Zhang"]
+
+[dependencies]
+# PDF parsing
+lopdf = "0.38"
+
+# CLI framework
+clap = { version = "4", features = ["derive"] }
+
+# Unicode normalization (NFKC)
+unicode-normalization = "0.1"
+
+# Pattern matching
+regex = "1"
+aho-corasick = "1"
+
+# Logging
+log = "0.4"
+env_logger = "0.11"
+
+# Serialization (JSON output)
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Random number generation (for datamark)
+rand = "0.8"
+
+# Error handling
+thiserror = "1"
+anyhow = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
