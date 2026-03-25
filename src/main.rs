@@ -6,11 +6,16 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use log::{error, info};
 
+use pdfsani::charset::sanitize_text;
+use pdfsani::datamark::generate_datamark;
 use pdfsani::error::{PdfsaniError, Result};
+use pdfsani::extractor::extract_text;
+use pdfsani::output::{format_json, format_text};
 use pdfsani::sanitizer::sanitize_pdf_structure;
 
 /// PDF Prompt Injection Sanitizer
@@ -203,32 +208,56 @@ fn run_extract(
         stats.hidden_layers_removed
     );
 
-    // TODO: Phase 3-4 implementation
-    // 1. Extract text from sanitized PDF
-    // 2. Filter characters
-    // 3. Apply datamarking if enabled
-    // 4. Format output
+    // Phase 3: Extract text from sanitized PDF
+    let start_time = Instant::now();
 
-    // Placeholder: output sanitization stats
-    let placeholder_output = format!(
-        "PDF structure sanitized.\n\
-        Original size: {} bytes\n\
-        Sanitized size: {} bytes\n\
-        Metadata removed: {}\n\
-        Forms removed: {}\n\
-        Annotations removed: {}\n\
-        Hidden layers removed: {}\n\
-        \n\
-        (Text extraction not yet implemented - Phase 3)\n",
-        pdf_data.len(),
-        sanitized_data.len(),
-        stats.metadata_removed,
-        stats.forms_removed,
-        stats.annotations_removed,
-        stats.hidden_layers_removed
+    let (raw_text, extract_stats) = extract_text(&sanitized_data)?;
+    info!(
+        "Text extraction stats: white_filtered={}, micro_filtered={}, offpage_filtered={}, ocg_filtered={}",
+        extract_stats.white_text_filtered,
+        extract_stats.micro_text_filtered,
+        extract_stats.offpage_text_filtered,
+        extract_stats.ocg_text_filtered
     );
 
-    write_output(output, placeholder_output.as_bytes())?;
+    // Phase 3: Character-level sanitization (NFKC + filtering)
+    let (clean_text, filter_stats) = sanitize_text(&raw_text);
+    info!(
+        "Character filtering stats: zero_width={}, unicode_tags={}, bidi={}, pua={}, control={}",
+        filter_stats.zero_width_removed,
+        filter_stats.unicode_tags_removed,
+        filter_stats.bidi_control_removed,
+        filter_stats.pua_removed,
+        filter_stats.control_chars_removed
+    );
+
+    // Phase 4: Datamarking (optional)
+    let datamark_value = if datamark {
+        let dm = generate_datamark();
+        info!("Generated datamark: {}", dm);
+        Some(dm)
+    } else {
+        None
+    };
+
+    let processing_time_ms = start_time.elapsed().as_millis() as u64;
+
+    // Format output
+    let output_data = match format {
+        Format::Text => format_text(&clean_text, datamark_value.as_deref()),
+        Format::Json => {
+            format_json(
+                &clean_text,
+                &stats,
+                &filter_stats,
+                processing_time_ms,
+                datamark_value.as_deref(),
+            )
+            .map_err(|e| PdfsaniError::PdfParseError(format!("JSON serialization error: {}", e)))?
+        }
+    };
+
+    write_output(output, output_data.as_bytes())?;
 
     info!("Extract command completed successfully");
     Ok(())
