@@ -114,14 +114,7 @@ fn init_logger(verbose: bool) {
         env_logger::Builder::from_env(env)
             .filter_level(log::LevelFilter::Info)
             .target(env_logger::Target::Stderr)
-            .format(|buf, record| {
-                writeln!(
-                    buf,
-                    "[{}] {}",
-                    record.level(),
-                    record.args()
-                )
-            })
+            .format(|buf, record| writeln!(buf, "[{}] {}", record.level(), record.args()))
             .init();
     } else {
         env_logger::Builder::from_env(env)
@@ -245,16 +238,15 @@ fn run_extract(
     // Format output
     let output_data = match format {
         Format::Text => format_text(&clean_text, datamark_value.as_deref()),
-        Format::Json => {
-            format_json(
-                &clean_text,
-                &stats,
-                &filter_stats,
-                processing_time_ms,
-                datamark_value.as_deref(),
-            )
-            .map_err(|e| PdfsaniError::PdfParseError(format!("JSON serialization error: {}", e)))?
-        }
+        Format::Json => format_json(
+            &clean_text,
+            &stats,
+            &filter_stats,
+            &extract_stats,
+            processing_time_ms,
+            datamark_value.as_deref(),
+        )
+        .map_err(|e| PdfsaniError::PdfParseError(format!("JSON serialization error: {}", e)))?,
     };
 
     write_output(output, output_data.as_bytes())?;
