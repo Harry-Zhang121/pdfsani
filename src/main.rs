@@ -256,32 +256,8 @@ fn run_extract(
 }
 
 /// Run the clean command
-fn run_clean(input: &str, output: Option<&std::path::Path>) -> Result<()> {
-    info!("Starting clean command");
-    info!("Input: {}", input);
-    info!("Output: {:?}", output);
-
-    // Output is required for clean command
-    let output_path = output.ok_or(PdfsaniError::OutputRequired)?;
-
-    // Read input PDF
-    let pdf_data = read_input(input)?;
-    info!("Successfully read {} bytes of PDF data", pdf_data.len());
-
-    // Sanitize PDF structure
-    let (sanitized_data, stats) = sanitize_pdf_structure(&pdf_data)?;
-
-    info!(
-        "Sanitization stats: metadata_removed={}, forms_removed={}, annotations_removed={}, hidden_layers_removed={}",
-        stats.metadata_removed,
-        stats.forms_removed,
-        stats.annotations_removed,
-        stats.hidden_layers_removed
-    );
-
-    // Write sanitized PDF to output
-    write_output(Some(output_path), &sanitized_data)?;
-
-    info!("Clean command completed successfully");
-    Ok(())
+fn run_clean(_input: &str, _output: Option<&std::path::Path>) -> Result<()> {
+    eprintln!("The 'clean' subcommand (sanitized PDF output) is not yet implemented.");
+    eprintln!("It is planned for Phase 5. Please use 'extract' for now.");
+    std::process::exit(1);
 }
