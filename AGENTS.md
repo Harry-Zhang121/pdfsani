@@ -258,9 +258,11 @@ python reference_toolkit/pdf_injector.py test.pdf -t ocg -p "FLAG" -o test_ocg.p
 **Completed**: `d326b2a`
 
 ### 阶段 4: Datamarking & 输出
-- [ ] 实现 Spotlighting 数据标记功能（随机生成5个标点符号，首尾包裹）
-- [ ] 实现纯文本输出
-- [ ] 实现 JSON 输出 (状态、文本、移除报告、耗时)
+- [x] 实现 Spotlighting 数据标记功能（随机生成5个标点符号，首尾包裹）
+- [x] 实现纯文本输出
+- [x] 实现 JSON 输出 (状态、文本、移除报告、耗时)
+
+**Completed**: `e1e765e`
 
 ### 阶段 5: PDF 重建输出
 - [ ] 保留可视内容 (图片、矢量图、字体)
