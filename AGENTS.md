@@ -265,9 +265,9 @@ python reference_toolkit/pdf_injector.py test.pdf -t ocg -p "FLAG" -o test_ocg.p
 **Completed**: `e1e765e`
 
 ### 阶段 5: PDF 重建输出
-- [ ] 保留可视内容 (图片、矢量图、字体)
-- [ ] 移除危险结构后重新打包 PDF
-- [ ] 实现 `clean` 子命令输出清洗后的 PDF 文件
+- [x] 保留可视内容 (图片、矢量图、字体)
+- [x] 移除危险结构后重新打包 PDF
+- [x] 实现 `clean` 子命令输出清洗后的 PDF 文件
 
 ### 阶段 6: 测试 & 完善
 - [ ] 使用提供的样本进行测试

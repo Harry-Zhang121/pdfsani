@@ -7,7 +7,7 @@
 //! - Hidden layers (OCG /OFF)
 
 use crate::error::{PdfsaniError, Result};
-use lopdf::{Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId};
 
 /// Sanitization statistics
 #[derive(Debug, Default, Clone)]
@@ -412,16 +412,211 @@ fn get_page_annotations(doc: &Document, page_id: ObjectId) -> Vec<ObjectId> {
     annot_ids
 }
 
-/// Remove hidden layers (OCG with /OFF state)
+/// Remove hidden layers (OCG) from the PDF.
+///
+/// The "zero-trust" approach: we unconditionally strip the entire /OCProperties
+/// structure from the catalog, plus all referenced OCG objects and dangling
+/// /Properties entries on each page.  There is no legitimate reason for OCG
+/// to survive sanitization — the content stream cleaner separately handles
+/// the BDC/EMC markers.
+///
+/// This handles /OCProperties regardless of whether it is stored as an
+/// indirect reference or as an inline dictionary in the catalog.
 fn remove_hidden_layers(doc: &mut Document) -> usize {
     log::info!("Checking for hidden layers (OCG /OFF)...");
-    let mut hidden_layers_removed = 0;
 
-    // Get OCProperties from catalog
-    let ocproperties_id: Option<ObjectId> = if let Ok(catalog) = doc.catalog() {
-        if let Ok(ocprops_obj) = catalog.get(b"OCProperties") {
-            if let Object::Reference(id) = ocprops_obj {
-                Some(*id)
+    // --- Step 1: Determine whether /OCProperties exists and resolve it --------
+    //
+    // It may be:
+    //  (a) Object::Reference(id) → indirect object
+    //  (b) Object::Dictionary(_) → inline in the catalog
+    //  (c) absent altogether
+
+    enum OcpKind {
+        Indirect(ObjectId),
+        Inline,
+    }
+
+    let ocp_kind: Option<OcpKind> = if let Ok(catalog) = doc.catalog() {
+        if let Ok(obj) = catalog.get(b"OCProperties") {
+            match obj {
+                Object::Reference(id) => Some(OcpKind::Indirect(*id)),
+                Object::Dictionary(_) => Some(OcpKind::Inline),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if ocp_kind.is_none() {
+        log::info!("No optional content (layers) found");
+        return 0;
+    }
+
+    let ocp_kind = ocp_kind.unwrap();
+
+    // --- Step 2: Collect every OCG object id referenced from /OCProperties -----
+    //
+    // We gather IDs from both the /OCGs array and the /D/OFF array,
+    // regardless of whether /OCProperties / /D are inline or indirect.
+
+    let mut all_ocg_ids: Vec<ObjectId> = Vec::new();
+    let mut off_layer_ids: Vec<ObjectId> = Vec::new();
+    let mut d_indirect_id: Option<ObjectId> = None;
+
+    // Helper closure-like: resolve the OCProperties dictionary
+    let ocprops_dict: Option<Dictionary> = match &ocp_kind {
+        OcpKind::Indirect(id) => {
+            if let Ok(obj) = doc.get_object(*id) {
+                if let Object::Dictionary(d) = obj {
+                    Some(d.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        OcpKind::Inline => {
+            if let Ok(catalog) = doc.catalog() {
+                if let Ok(Object::Dictionary(d)) = catalog.get(b"OCProperties") {
+                    Some(d.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+
+    if let Some(ocprops_dict) = &ocprops_dict {
+        // Collect IDs from /OCGs array
+        if let Ok(ocgs_obj) = ocprops_dict.get(b"OCGs") {
+            if let Object::Array(ocgs) = ocgs_obj {
+                for item in ocgs {
+                    if let Object::Reference(id) = item {
+                        all_ocg_ids.push(*id);
+                    }
+                }
+            }
+        }
+
+        // Resolve /D (may be inline dict or indirect ref)
+        let d_dict: Option<Dictionary> = if let Ok(d_obj) = ocprops_dict.get(b"D") {
+            match d_obj {
+                Object::Dictionary(d) => Some(d.clone()),
+                Object::Reference(id) => {
+                    d_indirect_id = Some(*id);
+                    if let Ok(Object::Dictionary(d)) = doc.get_object(*id) {
+                        Some(d.clone())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        if let Some(d_dict) = &d_dict {
+            if let Ok(off_obj) = d_dict.get(b"OFF") {
+                if let Object::Array(off_array) = off_obj {
+                    for item in off_array {
+                        if let Object::Reference(id) = item {
+                            off_layer_ids.push(*id);
+                            if !all_ocg_ids.contains(id) {
+                                all_ocg_ids.push(*id);
+                            }
+                            log::debug!("Found hidden (OFF) layer: {:?}", id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let hidden_layers_removed = off_layer_ids.len();
+    log::info!(
+        "Found {} OCG objects total, {} hidden (OFF)",
+        all_ocg_ids.len(),
+        hidden_layers_removed
+    );
+
+    if all_ocg_ids.is_empty() && hidden_layers_removed == 0 {
+        // OCProperties exists but has no layers — still remove the structure
+        // to avoid false positives from the detector.
+        if let Ok(catalog) = doc.catalog_mut() {
+            catalog.remove(b"OCProperties");
+            log::debug!("Removed empty/vestigial OCProperties from catalog");
+        }
+        if let OcpKind::Indirect(id) = ocp_kind {
+            doc.delete_object(id);
+        }
+        if let Some(d_id) = d_indirect_id {
+            doc.delete_object(d_id);
+        }
+        log::info!("Removed vestigial OCProperties (no layers)");
+        return 0;
+    }
+
+    // --- Step 3: Delete all OCG objects ----------------------------------------
+
+    for ocg_id in &all_ocg_ids {
+        if doc.delete_object(*ocg_id).is_some() {
+            log::debug!("Deleted OCG object {:?}", ocg_id);
+        }
+    }
+
+    // --- Step 4: Clean up /Properties on every page's /Resources ---------------
+    //
+    // Remove any /Properties entries that referenced the deleted OCG objects.
+
+    let page_ids: Vec<ObjectId> = doc.get_pages().values().copied().collect();
+    for page_id in page_ids {
+        cleanup_page_properties(doc, page_id, &all_ocg_ids);
+    }
+
+    // --- Step 5: Remove /OCProperties entirely from catalog --------------------
+
+    if let Ok(catalog) = doc.catalog_mut() {
+        catalog.remove(b"OCProperties");
+        log::debug!("Removed /OCProperties from catalog");
+    }
+
+    // Delete indirect OCProperties object if it was a reference
+    if let OcpKind::Indirect(id) = ocp_kind {
+        doc.delete_object(id);
+        log::debug!("Deleted indirect OCProperties object {:?}", id);
+    }
+
+    // Delete indirect D config dict if it was a reference
+    if let Some(d_id) = d_indirect_id {
+        doc.delete_object(d_id);
+        log::debug!("Deleted indirect D configuration dict {:?}", d_id);
+    }
+
+    if hidden_layers_removed > 0 {
+        log::info!("Removed {} hidden layers", hidden_layers_removed);
+    } else {
+        log::info!("Removed OCProperties structure (no OFF layers, but cleaned for safety)");
+    }
+
+    hidden_layers_removed
+}
+
+/// Clean up /Properties entries on a page's /Resources that reference deleted OCG objects.
+/// Handles both indirect and inline Resources dictionaries.
+fn cleanup_page_properties(doc: &mut Document, page_id: ObjectId, ocg_ids: &[ObjectId]) {
+    // Determine if Resources is indirect or inline
+    let resources_id_opt: Option<ObjectId> = if let Ok(page_dict) = doc.get_dictionary(page_id) {
+        if let Ok(res_obj) = page_dict.get(b"Resources") {
+            if let Object::Reference(res_id) = res_obj {
+                Some(*res_id)
             } else {
                 None
             }
@@ -432,178 +627,136 @@ fn remove_hidden_layers(doc: &mut Document) -> usize {
         None
     };
 
-    if ocproperties_id.is_none() {
-        log::info!("No optional content (layers) found");
-        return 0;
+    if let Some(res_id) = resources_id_opt {
+        cleanup_properties_in_dict(doc, res_id, ocg_ids);
+    } else {
+        // Inline Resources: collect keys first, then mutate
+        let props_to_remove: Vec<Vec<u8>> = if let Ok(page_dict) = doc.get_dictionary(page_id) {
+            if let Ok(res_obj) = page_dict.get(b"Resources") {
+                collect_dangling_property_keys(res_obj, ocg_ids)
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
+
+        if !props_to_remove.is_empty() {
+            if let Ok(page_dict) = doc.get_dictionary_mut(page_id) {
+                if let Ok(res_obj) = page_dict.get_mut(b"Resources") {
+                    if let Object::Dictionary(res_dict) = res_obj {
+                        if let Ok(props_obj) = res_dict.get_mut(b"Properties") {
+                            if let Object::Dictionary(props_dict) = props_obj {
+                                for key in &props_to_remove {
+                                    props_dict.remove(key);
+                                    log::debug!(
+                                        "Removed dangling /Properties/{} from page {:?}",
+                                        String::from_utf8_lossy(key),
+                                        page_id
+                                    );
+                                }
+                                if props_dict.is_empty() {
+                                    res_dict.remove(b"Properties");
+                                    log::debug!(
+                                        "Removed empty /Properties from page {:?} resources",
+                                        page_id
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+}
 
-    let ocproperties_id = ocproperties_id.unwrap();
-
-    // Collect OFF layer IDs
-    let mut off_layer_ids: Vec<ObjectId> = Vec::new();
-
-    if let Ok(ocprops_obj) = doc.get_object(ocproperties_id) {
-        if let Object::Dictionary(ocprops_dict) = ocprops_obj.clone() {
-            // Check D (default configuration) dictionary
-            if let Ok(d_obj) = ocprops_dict.get(b"D") {
-                let d_dict = match d_obj {
-                    Object::Dictionary(dict) => Some(dict.clone()),
-                    Object::Reference(id) => {
-                        if let Ok(Object::Dictionary(dict)) = doc.get_object(*id) {
-                            Some(dict.clone())
+/// Collect /Properties keys that reference any of the deleted OCG ids.
+fn collect_dangling_property_keys(resources_obj: &Object, ocg_ids: &[ObjectId]) -> Vec<Vec<u8>> {
+    if let Object::Dictionary(res_dict) = resources_obj {
+        if let Ok(props_obj) = res_dict.get(b"Properties") {
+            if let Object::Dictionary(props_dict) = props_obj {
+                return props_dict
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        if let Object::Reference(ref_id) = v {
+                            if ocg_ids.contains(ref_id) {
+                                Some(k.clone())
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
-                    }
-                    _ => None,
-                };
-
-                if let Some(d_dict) = d_dict {
-                    // Get OFF array (layers that are hidden by default)
-                    if let Ok(off_obj) = d_dict.get(b"OFF") {
-                        if let Object::Array(off_array) = off_obj {
-                            for item in off_array {
-                                if let Object::Reference(layer_id) = item {
-                                    off_layer_ids.push(*layer_id);
-                                    log::debug!("Found hidden layer: {:?}", layer_id);
-                                }
-                            }
-                        }
-                    }
-                }
+                    })
+                    .collect();
             }
         }
     }
-
-    // Remove hidden layers
-    for layer_id in &off_layer_ids {
-        // Remove layer from OCProperties
-        remove_layer_from_ocproperties(doc, ocproperties_id, *layer_id);
-
-        // Delete the layer object
-        if doc.delete_object(*layer_id).is_some() {
-            hidden_layers_removed += 1;
-            log::debug!("Deleted hidden layer {:?}", layer_id);
-        }
-    }
-
-    // Clean up empty OCProperties if all layers were removed
-    if hidden_layers_removed > 0 {
-        cleanup_ocproperties(doc, ocproperties_id);
-    }
-
-    if hidden_layers_removed > 0 {
-        log::info!("Removed {} hidden layers", hidden_layers_removed);
-    } else {
-        log::info!("No hidden layers found to remove");
-    }
-
-    hidden_layers_removed
+    vec![]
 }
 
-/// Remove a layer reference from OCProperties
-fn remove_layer_from_ocproperties(doc: &mut Document, ocproperties_id: ObjectId, layer_id: ObjectId) {
-    if let Ok(ocprops_obj) = doc.get_object_mut(ocproperties_id) {
-        if let Object::Dictionary(ocprops_dict) = ocprops_obj {
-            // Remove from OCGs array
-            if let Ok(ocgs_obj) = ocprops_dict.get_mut(b"OCGs") {
-                if let Object::Array(ocgs) = ocgs_obj {
-                    ocgs.retain(|item| {
-                        if let Object::Reference(id) = item {
-                            *id != layer_id
-                        } else {
-                            true
-                        }
-                    });
-                }
-            }
-        }
-    }
-
-    // Also update the D dictionary
-    if let Ok(ocprops_obj) = doc.get_object(ocproperties_id) {
-        if let Object::Dictionary(ocprops_dict) = ocprops_obj.clone() {
-            if let Ok(d_obj) = ocprops_dict.get(b"D") {
-                if let Object::Reference(d_id) = d_obj {
-                    let d_id = *d_id;
-                    if let Ok(d_obj_mut) = doc.get_object_mut(d_id) {
-                        if let Object::Dictionary(d_dict) = d_obj_mut {
-                            // Remove from OFF array
-                            if let Ok(off_obj) = d_dict.get_mut(b"OFF") {
-                                if let Object::Array(off_array) = off_obj {
-                                    off_array.retain(|item| {
-                                        if let Object::Reference(id) = item {
-                                            *id != layer_id
-                                        } else {
-                                            true
-                                        }
-                                    });
+/// Clean up /Properties in an indirect Resources object.
+fn cleanup_properties_in_dict(doc: &mut Document, resources_id: ObjectId, ocg_ids: &[ObjectId]) {
+    // First pass: collect keys to remove (immutable borrow)
+    let keys_to_remove: Vec<Vec<u8>> = if let Ok(res_obj) = doc.get_object(resources_id) {
+        if let Object::Dictionary(res_dict) = res_obj {
+            if let Ok(props_obj) = res_dict.get(b"Properties") {
+                if let Object::Dictionary(props_dict) = props_obj {
+                    props_dict
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            if let Object::Reference(ref_id) = v {
+                                if ocg_ids.contains(ref_id) {
+                                    Some(k.clone())
+                                } else {
+                                    None
                                 }
+                            } else {
+                                None
                             }
-
-                            // Remove from ON array
-                            if let Ok(on_obj) = d_dict.get_mut(b"ON") {
-                                if let Object::Array(on_array) = on_obj {
-                                    on_array.retain(|item| {
-                                        if let Object::Reference(id) = item {
-                                            *id != layer_id
-                                        } else {
-                                            true
-                                        }
-                                    });
-                                }
-                            }
-
-                            // Remove from Order array
-                            if let Ok(order_obj) = d_dict.get_mut(b"Order") {
-                                if let Object::Array(order_array) = order_obj {
-                                    order_array.retain(|item| {
-                                        if let Object::Reference(id) = item {
-                                            *id != layer_id
-                                        } else {
-                                            true
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Clean up OCProperties if empty
-fn cleanup_ocproperties(doc: &mut Document, ocproperties_id: ObjectId) {
-    let should_remove = if let Ok(ocprops_obj) = doc.get_object(ocproperties_id) {
-        if let Object::Dictionary(ocprops_dict) = ocprops_obj {
-            // Check if OCGs array is empty
-            if let Ok(ocgs_obj) = ocprops_dict.get(b"OCGs") {
-                if let Object::Array(ocgs) = ocgs_obj {
-                    ocgs.is_empty()
+                        })
+                        .collect()
                 } else {
-                    false
+                    vec![]
                 }
             } else {
-                true // No OCGs array, can remove
+                vec![]
             }
         } else {
-            false
+            vec![]
         }
     } else {
-        false
+        vec![]
     };
 
-    if should_remove {
-        // Remove OCProperties from catalog
-        if let Ok(catalog) = doc.catalog_mut() {
-            catalog.remove(b"OCProperties");
-            log::debug!("Removed empty OCProperties from catalog");
-        }
+    if keys_to_remove.is_empty() {
+        return;
+    }
 
-        // Delete the OCProperties object
-        doc.delete_object(ocproperties_id);
+    // Second pass: mutate (mutable borrow)
+    if let Ok(res_obj) = doc.get_object_mut(resources_id) {
+        if let Object::Dictionary(res_dict) = res_obj {
+            if let Ok(props_obj) = res_dict.get_mut(b"Properties") {
+                if let Object::Dictionary(props_dict) = props_obj {
+                    for key in &keys_to_remove {
+                        props_dict.remove(key);
+                        log::debug!(
+                            "Removed dangling /Properties/{} from resources {:?}",
+                            String::from_utf8_lossy(key),
+                            resources_id
+                        );
+                    }
+                    if props_dict.is_empty() {
+                        res_dict.remove(b"Properties");
+                        log::debug!(
+                            "Removed empty /Properties from resources {:?}",
+                            resources_id
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -622,9 +775,8 @@ fn save_pdf(doc: &mut Document) -> Result<Vec<u8>> {
 
     // Save to buffer
     let mut buffer = Vec::new();
-    doc.save_to(&mut buffer).map_err(|e| {
-        PdfsaniError::PdfParseError(format!("Failed to save PDF: {}", e))
-    })?;
+    doc.save_to(&mut buffer)
+        .map_err(|e| PdfsaniError::PdfParseError(format!("Failed to save PDF: {}", e)))?;
 
     log::info!("Saved sanitized PDF ({} bytes)", buffer.len());
     Ok(buffer)
@@ -633,8 +785,8 @@ fn save_pdf(doc: &mut Document) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lopdf::{dictionary, Stream};
     use lopdf::content::{Content, Operation};
+    use lopdf::{dictionary, Stream};
 
     /// Create a minimal valid PDF for testing
     fn create_minimal_pdf() -> Vec<u8> {
@@ -847,5 +999,139 @@ mod tests {
         // Verify sanitized PDF has no metadata
         let sanitized_doc = Document::load_mem(&sanitized_data).unwrap();
         assert!(!sanitized_doc.trailer.has(b"Info"));
+    }
+
+    /// Create a PDF with an OFF OCG layer (like the injector produces) for testing
+    fn create_pdf_with_off_ocg() -> Vec<u8> {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+
+        // The OCG (hidden layer) object
+        let ocg_id = doc.add_object(dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("PrinterMarks"),
+        });
+
+        // D configuration dict (indirect, as the injector produces)
+        let d_id = doc.add_object(dictionary! {
+            "OFF" => vec![Object::Reference(ocg_id)],
+            "Order" => vec![],
+        });
+
+        // OCProperties in the catalog
+        let ocprops_id = doc.add_object(dictionary! {
+            "OCGs" => vec![Object::Reference(ocg_id)],
+            "D" => Object::Reference(d_id),
+        });
+
+        // Resources with /Properties entry referencing the OCG
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! {
+                "F1" => font_id,
+            },
+            "Properties" => dictionary! {
+                "InjectedOCG" => Object::Reference(ocg_id),
+            },
+        });
+
+        let content = Content {
+            operations: vec![
+                Operation::new("BT", vec![]),
+                Operation::new("Tf", vec!["F1".into(), 12.into()]),
+                Operation::new("Td", vec![100.into(), 700.into()]),
+                Operation::new("Tj", vec![Object::string_literal("Hello World!")]),
+                Operation::new("ET", vec![]),
+            ],
+        };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => Object::Reference(resources_id),
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+
+        let pages = dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        };
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "OCProperties" => Object::Reference(ocprops_id),
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let mut buffer = Vec::new();
+        doc.save_to(&mut buffer).unwrap();
+        buffer
+    }
+
+    #[test]
+    fn test_ocg_off_layer_removed() {
+        let pdf_data = create_pdf_with_off_ocg();
+
+        // Verify the original has OCProperties
+        let original_doc = Document::load_mem(&pdf_data).unwrap();
+        let catalog = original_doc.catalog().unwrap();
+        assert!(
+            catalog.get(b"OCProperties").is_ok(),
+            "OCProperties must exist before sanitization"
+        );
+
+        let (sanitized_data, stats) = sanitize_pdf_structure(&pdf_data).unwrap();
+        assert_eq!(
+            stats.hidden_layers_removed, 1,
+            "One hidden layer should be removed"
+        );
+
+        let sanitized_doc = Document::load_mem(&sanitized_data).unwrap();
+        let sanitized_catalog = sanitized_doc.catalog().unwrap();
+
+        // /OCProperties must be fully gone from the catalog
+        assert!(
+            sanitized_catalog.get(b"OCProperties").is_err(),
+            "/OCProperties must be removed from catalog after all OFF layers are purged"
+        );
+    }
+
+    #[test]
+    fn test_ocg_page_properties_cleaned() {
+        let pdf_data = create_pdf_with_off_ocg();
+        let (sanitized_data, stats) = sanitize_pdf_structure(&pdf_data).unwrap();
+        assert_eq!(stats.hidden_layers_removed, 1);
+
+        let sanitized_doc = Document::load_mem(&sanitized_data).unwrap();
+
+        // Every page's Resources/Properties must not reference the deleted OCG
+        for (_page_num, page_id) in sanitized_doc.get_pages() {
+            if let Ok(page_dict) = sanitized_doc.get_dictionary(page_id) {
+                let resources_obj = page_dict.get(b"Resources");
+                if let Ok(Object::Reference(res_id)) = resources_obj {
+                    if let Ok(Object::Dictionary(res_dict)) = sanitized_doc.get_object(*res_id) {
+                        // /Properties should be absent or empty
+                        if let Ok(props_obj) = res_dict.get(b"Properties") {
+                            if let Object::Dictionary(props_dict) = props_obj {
+                                assert!(
+                                    props_dict.is_empty(),
+                                    "Page /Resources/Properties must be empty after OCG cleanup"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

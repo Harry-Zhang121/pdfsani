@@ -35,6 +35,10 @@ rand = "0.8"
 thiserror = "1"
 anyhow = "1"
 
+[[example]]
+name = "pdf_text_test"
+path = "playground/pdf_text_test.rs"
+
 [profile.release]
 opt-level = 3
 lto = true

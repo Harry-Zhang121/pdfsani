@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use log::{error, info};
 
 use pdfsani::charset::sanitize_text;
+use pdfsani::cleaner::clean_content_streams;
 use pdfsani::datamark::generate_datamark;
 use pdfsani::error::{PdfsaniError, Result};
 use pdfsani::extractor::extract_text;
@@ -256,8 +257,49 @@ fn run_extract(
 }
 
 /// Run the clean command
-fn run_clean(_input: &str, _output: Option<&std::path::Path>) -> Result<()> {
-    eprintln!("The 'clean' subcommand (sanitized PDF output) is not yet implemented.");
-    eprintln!("It is planned for Phase 5. Please use 'extract' for now.");
-    std::process::exit(1);
+fn run_clean(input: &str, output: Option<&std::path::Path>) -> Result<()> {
+    info!("Starting clean command");
+    info!("Input: {}", input);
+    info!("Output: {:?}", output);
+
+    // Binary PDF output cannot go to stdout meaningfully
+    let output_path = output.ok_or(PdfsaniError::OutputRequired)?;
+
+    // Read input PDF
+    let pdf_data = read_input(input)?;
+    info!("Successfully read {} bytes of PDF data", pdf_data.len());
+
+    // Phase 2: Structure-level sanitization (metadata, forms, annotations, OCG objects)
+    let (structure_cleaned, sanitize_stats) = sanitize_pdf_structure(&pdf_data)?;
+    info!(
+        "Structure sanitization: metadata_removed={}, forms_removed={}, annotations_removed={}, hidden_layers_removed={}",
+        sanitize_stats.metadata_removed,
+        sanitize_stats.forms_removed,
+        sanitize_stats.annotations_removed,
+        sanitize_stats.hidden_layers_removed,
+    );
+
+    // Phase 5: Content-stream level cleaning (hidden text ops + ZWC)
+    let (final_pdf, clean_stats) = clean_content_streams(&structure_cleaned)?;
+    info!(
+        "Content-stream cleaning: white={}, micro={}, offpage={}, ocg={}, zwc_bytes={}",
+        clean_stats.white_text_filtered,
+        clean_stats.micro_text_filtered,
+        clean_stats.offpage_text_filtered,
+        clean_stats.ocg_text_filtered,
+        clean_stats.zwc_removed,
+    );
+
+    // Write sanitized PDF to output file
+    fs::write(output_path, &final_pdf).map_err(|e| PdfsaniError::WriteError {
+        path: output_path.to_path_buf(),
+        source: e,
+    })?;
+
+    info!(
+        "Clean command completed: wrote {} bytes to {}",
+        final_pdf.len(),
+        output_path.display()
+    );
+    Ok(())
 }

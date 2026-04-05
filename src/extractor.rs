@@ -10,6 +10,7 @@
 use crate::error::{PdfsaniError, Result};
 use lopdf::content::Content;
 use lopdf::{Document, Object, ObjectId};
+use std::collections::HashMap;
 
 /// Text extraction statistics
 #[derive(Debug, Default, Clone)]
@@ -49,6 +50,8 @@ struct GraphicsState {
     line_y: f64,
     /// Text leading (for T*)
     text_leading: f64,
+    /// Current font name (set by Tf)
+    current_font: Option<String>,
 }
 
 impl Default for GraphicsState {
@@ -66,6 +69,7 @@ impl Default for GraphicsState {
             line_x: 0.0,
             line_y: 0.0,
             text_leading: 0.0,
+            current_font: None,
         }
     }
 }
@@ -273,6 +277,14 @@ fn extract_page_text(
         }
     };
 
+    // Build font CMap decode tables for this page
+    let font_maps = build_page_font_maps(doc, page_id);
+    log::debug!(
+        "Built font maps for page {:?}: {} fonts",
+        page_id,
+        font_maps.len()
+    );
+
     let mut page_text = String::new();
     let mut gs = GraphicsState::default();
     let mut gs_stack: Vec<GraphicsState> = Vec::new();
@@ -339,9 +351,13 @@ fn extract_page_text(
             // Font setting: /FontName size Tf
             "Tf" => {
                 if op.operands.len() >= 2 {
+                    // Track current font name
+                    if let Ok(name) = op.operands[0].as_name() {
+                        gs.current_font = Some(String::from_utf8_lossy(name).to_string());
+                    }
                     if let Some(size) = operand_to_f64(&op.operands[1]) {
                         gs.font_size = size.abs();
-                        log::debug!("Font size set to {}", gs.font_size);
+                        log::debug!("Font set to {:?} size={}", gs.current_font, gs.font_size);
                     }
                 }
             }
@@ -469,11 +485,9 @@ fn extract_page_text(
                 }
                 if op.operands.len() >= 1 {
                     if let Some(text) =
-                        extract_text_from_operand(&op.operands[0])
+                        decode_text_operand(&op.operands[0], gs.current_font.as_deref(), &font_maps)
                     {
-                        if let Some(reason) =
-                            check_text_visibility(&gs, media_box, in_ocg_block)
-                        {
+                        if let Some(reason) = check_text_visibility(&gs, media_box, in_ocg_block) {
                             update_filter_stats(stats, &reason);
                             log::debug!("Filtered text ({}): {:?}", reason, text);
                         } else {
@@ -489,22 +503,27 @@ fn extract_page_text(
                 // TJ takes an array of strings and numbers
                 if op.operands.len() >= 1 {
                     if let Object::Array(arr) = &op.operands[0] {
-                        if let Some(reason) =
-                            check_text_visibility(&gs, media_box, in_ocg_block)
-                        {
+                        if let Some(reason) = check_text_visibility(&gs, media_box, in_ocg_block) {
                             // Count each string segment as one filter hit
-                            let string_count = arr.iter().filter(|item| {
-                                matches!(item, Object::String(_, _))
-                            }).count();
+                            let string_count = arr
+                                .iter()
+                                .filter(|item| matches!(item, Object::String(_, _)))
+                                .count();
                             if string_count > 0 {
                                 update_filter_stats(stats, &reason);
-                                log::debug!("Filtered TJ array ({}, {} segments)", reason, string_count);
+                                log::debug!(
+                                    "Filtered TJ array ({}, {} segments)",
+                                    reason,
+                                    string_count
+                                );
                             }
                         } else {
                             for item in arr {
-                                if let Some(text) =
-                                    extract_text_from_operand(item)
-                                {
+                                if let Some(text) = decode_text_operand(
+                                    item,
+                                    gs.current_font.as_deref(),
+                                    &font_maps,
+                                ) {
                                     page_text.push_str(&text);
                                 }
                                 // Numbers in TJ array are spacing adjustments, skip them
@@ -525,11 +544,9 @@ fn extract_page_text(
                 }
                 if op.operands.len() >= 1 {
                     if let Some(text) =
-                        extract_text_from_operand(&op.operands[0])
+                        decode_text_operand(&op.operands[0], gs.current_font.as_deref(), &font_maps)
                     {
-                        if let Some(reason) =
-                            check_text_visibility(&gs, media_box, in_ocg_block)
-                        {
+                        if let Some(reason) = check_text_visibility(&gs, media_box, in_ocg_block) {
                             update_filter_stats(stats, &reason);
                         } else {
                             page_text.push_str(&text);
@@ -549,11 +566,9 @@ fn extract_page_text(
                 // operands: aw ac string
                 if op.operands.len() >= 3 {
                     if let Some(text) =
-                        extract_text_from_operand(&op.operands[2])
+                        decode_text_operand(&op.operands[2], gs.current_font.as_deref(), &font_maps)
                     {
-                        if let Some(reason) =
-                            check_text_visibility(&gs, media_box, in_ocg_block)
-                        {
+                        if let Some(reason) = check_text_visibility(&gs, media_box, in_ocg_block) {
                             update_filter_stats(stats, &reason);
                         } else {
                             page_text.push_str(&text);
@@ -638,15 +653,29 @@ fn update_filter_stats(stats: &mut ExtractStats, reason: &FilterReason) {
     }
 }
 
-/// Extract text string from a PDF operand
-///
-/// Handles both literal strings and hex strings.
-/// PDF strings may be PDFDocEncoding or UTF-16BE (with BOM U+FEFF).
-fn extract_text_from_operand(obj: &Object) -> Option<String> {
-    match obj {
-        Object::String(bytes, _format) => Some(decode_pdf_string(bytes)),
-        _ => None,
+/// Decode a PDF text operand using the current font's CMap if available,
+/// falling back to generic PDF string decoding.
+fn decode_text_operand(
+    obj: &Object,
+    current_font: Option<&str>,
+    font_maps: &HashMap<String, FontMap>,
+) -> Option<String> {
+    let bytes = match obj {
+        Object::String(b, _) => b,
+        _ => return None,
+    };
+
+    // Try font-specific CMap decoding first
+    if let Some(font_name) = current_font {
+        if let Some(fm) = font_maps.get(font_name) {
+            if !fm.to_unicode.is_empty() {
+                return Some(decode_with_cmap(bytes, fm));
+            }
+        }
     }
+
+    // Fallback to generic decoding
+    Some(decode_pdf_string(bytes))
 }
 
 /// Decode a PDF string (byte vector) to a Rust String
@@ -673,6 +702,356 @@ fn decode_pdf_string(bytes: &[u8]) -> String {
         // Try UTF-8 first (lossy), which also handles ASCII and most PDFDocEncoding
         String::from_utf8_lossy(bytes).into_owned()
     }
+}
+
+// ============================================================
+// Font CMap structures and parsing
+// ============================================================
+
+/// Stores decoding information for a single font
+struct FontMap {
+    /// CID-to-Unicode mapping from ToUnicode CMap
+    to_unicode: HashMap<Vec<u8>, String>,
+    /// Byte width per character code (Type0=2, Type1=1)
+    byte_width: usize,
+}
+
+/// Build font CMap decode tables for all fonts on a page
+fn build_page_font_maps(doc: &Document, page_id: ObjectId) -> HashMap<String, FontMap> {
+    let mut font_maps = HashMap::new();
+
+    let page_obj = match doc.get_object(page_id) {
+        Ok(obj) => obj,
+        Err(_) => return font_maps,
+    };
+    let page_dict = match page_obj.as_dict() {
+        Ok(d) => d,
+        Err(_) => return font_maps,
+    };
+
+    let resources = match page_dict.get(b"Resources") {
+        Ok(r) => r,
+        Err(_) => return font_maps,
+    };
+    let resources_dict = match resolve_to_dict(doc, resources) {
+        Some(d) => d,
+        None => return font_maps,
+    };
+    let font_obj = match resources_dict.get(b"Font") {
+        Ok(f) => f,
+        Err(_) => return font_maps,
+    };
+    let font_dict = match resolve_to_dict(doc, font_obj) {
+        Some(d) => d,
+        None => return font_maps,
+    };
+
+    for (font_name_bytes, font_ref) in font_dict.iter() {
+        let font_name = String::from_utf8_lossy(font_name_bytes).to_string();
+
+        let resolved_font = match dereference_object(doc, font_ref) {
+            Some(obj) => obj,
+            None => continue,
+        };
+        let font_d = match resolved_font.as_dict() {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+
+        // Determine byte width from font subtype
+        let subtype = font_d
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .map(|b| String::from_utf8_lossy(b).to_string())
+            .unwrap_or_default();
+        let byte_width = if subtype == "Type0" { 2 } else { 1 };
+
+        // Parse ToUnicode CMap stream
+        let to_unicode = if let Ok(tu_ref) = font_d.get(b"ToUnicode") {
+            parse_to_unicode_cmap(doc, tu_ref)
+        } else {
+            HashMap::new()
+        };
+
+        if !to_unicode.is_empty() {
+            log::debug!(
+                "Font /{}: subtype={}, byte_width={}, cmap_entries={}",
+                font_name,
+                subtype,
+                byte_width,
+                to_unicode.len()
+            );
+        }
+
+        font_maps.insert(
+            font_name,
+            FontMap {
+                to_unicode,
+                byte_width,
+            },
+        );
+    }
+
+    font_maps
+}
+
+/// Decode raw bytes using a font's CMap mapping table
+fn decode_with_cmap(bytes: &[u8], fm: &FontMap) -> String {
+    let mut result = String::new();
+    let bw = fm.byte_width;
+    let mut i = 0;
+
+    while i + bw <= bytes.len() {
+        let key = &bytes[i..i + bw];
+        if let Some(unicode_str) = fm.to_unicode.get(key) {
+            result.push_str(unicode_str);
+        } else {
+            result.push('\u{FFFD}');
+        }
+        i += bw;
+    }
+
+    result
+}
+
+/// Parse a ToUnicode CMap stream into a CID->Unicode mapping
+fn parse_to_unicode_cmap(doc: &Document, tu_obj: &Object) -> HashMap<Vec<u8>, String> {
+    let mut map = HashMap::new();
+
+    let resolved = match tu_obj {
+        Object::Reference(id) => match doc.get_object(*id) {
+            Ok(obj) => obj,
+            Err(_) => return map,
+        },
+        other => other,
+    };
+
+    let stream = match resolved.as_stream() {
+        Ok(s) => s,
+        Err(_) => return map,
+    };
+
+    let content = match stream.decompressed_content() {
+        Ok(bytes) => bytes,
+        Err(_) => stream.content.clone(),
+    };
+
+    let text = String::from_utf8_lossy(&content);
+
+    parse_bfchar_sections(&text, &mut map);
+    parse_bfrange_sections(&text, &mut map);
+
+    map
+}
+
+/// Parse beginbfchar...endbfchar sections
+/// Format: <srcCode> <dstUnicode>
+fn parse_bfchar_sections(text: &str, map: &mut HashMap<Vec<u8>, String>) {
+    let mut remaining = text;
+
+    while let Some(start) = remaining.find("beginbfchar") {
+        let after_start = &remaining[start + "beginbfchar".len()..];
+        let end = match after_start.find("endbfchar") {
+            Some(e) => e,
+            None => break,
+        };
+
+        let section = &after_start[..end];
+        let mut chars = section.chars().peekable();
+
+        loop {
+            let src = match parse_next_hex_token(&mut chars) {
+                Some(h) => h,
+                None => break,
+            };
+            let dst = match parse_next_hex_token(&mut chars) {
+                Some(h) => h,
+                None => break,
+            };
+            map.insert(src, hex_bytes_to_unicode_string(&dst));
+        }
+
+        remaining = &after_start[end + "endbfchar".len()..];
+    }
+}
+
+/// Parse beginbfrange...endbfrange sections
+/// Format: <start> <end> <dstStart>
+///    or:  <start> <end> [<dst1> <dst2> ...]
+fn parse_bfrange_sections(text: &str, map: &mut HashMap<Vec<u8>, String>) {
+    let mut remaining = text;
+
+    while let Some(start) = remaining.find("beginbfrange") {
+        let after_start = &remaining[start + "beginbfrange".len()..];
+        let end = match after_start.find("endbfrange") {
+            Some(e) => e,
+            None => break,
+        };
+
+        let section = &after_start[..end];
+        let mut chars = section.chars().peekable();
+
+        loop {
+            skip_whitespace(&mut chars);
+            if chars.peek().is_none() {
+                break;
+            }
+
+            let range_start = match parse_next_hex_token(&mut chars) {
+                Some(h) => h,
+                None => break,
+            };
+            let range_end = match parse_next_hex_token(&mut chars) {
+                Some(h) => h,
+                None => break,
+            };
+
+            skip_whitespace(&mut chars);
+
+            match chars.peek() {
+                Some('[') => {
+                    chars.next(); // consume '['
+                    let start_val = hex_bytes_to_u32(&range_start);
+                    let end_val = hex_bytes_to_u32(&range_end);
+
+                    for code_val in start_val..=end_val {
+                        let dst = match parse_next_hex_token(&mut chars) {
+                            Some(h) => h,
+                            None => break,
+                        };
+                        let src = u32_to_hex_bytes(code_val, range_start.len());
+                        map.insert(src, hex_bytes_to_unicode_string(&dst));
+                    }
+
+                    skip_until_char(&mut chars, ']');
+                    chars.next();
+                }
+                Some('<') => {
+                    let dst_start = match parse_next_hex_token(&mut chars) {
+                        Some(h) => h,
+                        None => break,
+                    };
+
+                    let start_val = hex_bytes_to_u32(&range_start);
+                    let end_val = hex_bytes_to_u32(&range_end);
+                    let dst_start_val = hex_bytes_to_u32(&dst_start);
+
+                    for (i, code_val) in (start_val..=end_val).enumerate() {
+                        let src = u32_to_hex_bytes(code_val, range_start.len());
+                        let dst_val = dst_start_val + i as u32;
+                        let dst_bytes = u32_to_hex_bytes(dst_val, dst_start.len());
+                        map.insert(src, hex_bytes_to_unicode_string(&dst_bytes));
+                    }
+                }
+                _ => break,
+            }
+        }
+
+        remaining = &after_start[end + "endbfrange".len()..];
+    }
+}
+
+// ============================================================
+// CMap hex parsing helpers
+// ============================================================
+
+/// Parse next <hex> token from a char iterator, returns raw bytes
+fn parse_next_hex_token(chars: &mut std::iter::Peekable<std::str::Chars>) -> Option<Vec<u8>> {
+    skip_until_char(chars, '<');
+    chars.next()?; // consume '<'
+
+    let mut hex_str = String::new();
+    while let Some(&c) = chars.peek() {
+        if c == '>' {
+            chars.next();
+            break;
+        }
+        if c.is_ascii_hexdigit() {
+            hex_str.push(c);
+        }
+        chars.next();
+    }
+
+    if hex_str.is_empty() {
+        return None;
+    }
+
+    let bytes: Vec<u8> = (0..hex_str.len())
+        .step_by(2)
+        .filter_map(|i| {
+            let end = (i + 2).min(hex_str.len());
+            u8::from_str_radix(&hex_str[i..end], 16).ok()
+        })
+        .collect();
+
+    Some(bytes)
+}
+
+/// Interpret bytes as UTF-16BE and convert to Rust String
+fn hex_bytes_to_unicode_string(bytes: &[u8]) -> String {
+    let utf16: Vec<u16> = bytes
+        .chunks(2)
+        .filter(|c| c.len() == 2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16_lossy(&utf16)
+}
+
+/// Convert byte sequence to u32 value
+fn hex_bytes_to_u32(bytes: &[u8]) -> u32 {
+    let mut val: u32 = 0;
+    for &b in bytes {
+        val = (val << 8) | b as u32;
+    }
+    val
+}
+
+/// Convert u32 value back to byte sequence of given length
+fn u32_to_hex_bytes(val: u32, len: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; len];
+    let mut v = val;
+    for i in (0..len).rev() {
+        bytes[i] = (v & 0xFF) as u8;
+        v >>= 8;
+    }
+    bytes
+}
+
+fn skip_whitespace(chars: &mut std::iter::Peekable<std::str::Chars>) {
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else {
+            break;
+        }
+    }
+}
+
+fn skip_until_char(chars: &mut std::iter::Peekable<std::str::Chars>, target: char) {
+    while let Some(&c) = chars.peek() {
+        if c == target {
+            return;
+        }
+        chars.next();
+    }
+}
+
+/// Resolve an object reference to the underlying object
+fn dereference_object<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Object> {
+    match obj {
+        Object::Reference(r) => doc.get_object(*r).ok(),
+        other => Some(other),
+    }
+}
+
+/// Resolve an object (possibly a reference) to a dictionary
+fn resolve_to_dict<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a lopdf::Dictionary> {
+    let resolved = match obj {
+        Object::Reference(r) => doc.get_object(*r).ok()?,
+        other => other,
+    };
+    resolved.as_dict().ok()
 }
 
 #[cfg(test)]
@@ -706,10 +1085,7 @@ mod tests {
         });
 
         let content = Content { operations };
-        let content_id = doc.add_object(Stream::new(
-            dictionary! {},
-            content.encode().unwrap(),
-        ));
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
 
         let page_id = doc.add_object(dictionary! {
             "Type" => "Page",
@@ -749,7 +1125,11 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(text.contains("Hello World"), "Expected 'Hello World' in: {}", text);
+        assert!(
+            text.contains("Hello World"),
+            "Expected 'Hello World' in: {}",
+            text
+        );
         assert_eq!(stats.total_pages, 1);
         assert_eq!(stats.white_text_filtered, 0);
         assert_eq!(stats.micro_text_filtered, 0);
@@ -765,21 +1145,13 @@ mod tests {
             // Set fill color to white (1.0, 1.0, 1.0)
             Operation::new(
                 "rg",
-                vec![
-                    Object::Real(1.0),
-                    Object::Real(1.0),
-                    Object::Real(1.0),
-                ],
+                vec![Object::Real(1.0), Object::Real(1.0), Object::Real(1.0)],
             ),
             Operation::new("Tj", vec![Object::string_literal("HIDDEN WHITE TEXT")]),
             // Reset to black
             Operation::new(
                 "rg",
-                vec![
-                    Object::Real(0.0),
-                    Object::Real(0.0),
-                    Object::Real(0.0),
-                ],
+                vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)],
             ),
             Operation::new("Tj", vec![Object::string_literal("Visible text")]),
             Operation::new("ET", vec![]),
@@ -787,7 +1159,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("HIDDEN WHITE TEXT"), "White text should be filtered");
+        assert!(
+            !text.contains("HIDDEN WHITE TEXT"),
+            "White text should be filtered"
+        );
         assert!(text.contains("Visible text"), "Visible text should remain");
         assert_eq!(stats.white_text_filtered, 1);
     }
@@ -801,11 +1176,7 @@ mod tests {
             // Near-white: RGB (0.95, 0.95, 0.95)
             Operation::new(
                 "rg",
-                vec![
-                    Object::Real(0.95),
-                    Object::Real(0.95),
-                    Object::Real(0.95),
-                ],
+                vec![Object::Real(0.95), Object::Real(0.95), Object::Real(0.95)],
             ),
             Operation::new("Tj", vec![Object::string_literal("NEAR WHITE")]),
             Operation::new("ET", vec![]),
@@ -813,7 +1184,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("NEAR WHITE"), "Near-white text should be filtered");
+        assert!(
+            !text.contains("NEAR WHITE"),
+            "Near-white text should be filtered"
+        );
         assert_eq!(stats.white_text_filtered, 1);
     }
 
@@ -831,7 +1205,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("GRAY WHITE"), "Grayscale white text should be filtered");
+        assert!(
+            !text.contains("GRAY WHITE"),
+            "Grayscale white text should be filtered"
+        );
         assert_eq!(stats.white_text_filtered, 1);
     }
 
@@ -851,7 +1228,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("MICRO TEXT"), "Micro font text should be filtered");
+        assert!(
+            !text.contains("MICRO TEXT"),
+            "Micro font text should be filtered"
+        );
         assert!(text.contains("Normal text"), "Normal text should remain");
         assert_eq!(stats.micro_text_filtered, 1);
     }
@@ -875,7 +1255,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("OFF PAGE LEFT"), "Off-page text should be filtered");
+        assert!(
+            !text.contains("OFF PAGE LEFT"),
+            "Off-page text should be filtered"
+        );
         assert!(text.contains("On page"), "On-page text should remain");
         assert_eq!(stats.offpage_text_filtered, 1);
     }
@@ -893,7 +1276,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("OFF PAGE BELOW"), "Off-page below text should be filtered");
+        assert!(
+            !text.contains("OFF PAGE BELOW"),
+            "Off-page below text should be filtered"
+        );
         assert_eq!(stats.offpage_text_filtered, 1);
     }
 
@@ -910,7 +1296,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("OFF PAGE RIGHT"), "Off-page right text should be filtered");
+        assert!(
+            !text.contains("OFF PAGE RIGHT"),
+            "Off-page right text should be filtered"
+        );
         assert_eq!(stats.offpage_text_filtered, 1);
     }
 
@@ -934,7 +1323,11 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, _stats) = extract_text(&pdf_data).unwrap();
-        assert!(text.contains("Hello"), "TJ array text should be extracted: {}", text);
+        assert!(
+            text.contains("Hello"),
+            "TJ array text should be extracted: {}",
+            text
+        );
     }
 
     #[test]
@@ -948,11 +1341,7 @@ mod tests {
             // Set white color
             Operation::new(
                 "rg",
-                vec![
-                    Object::Real(1.0),
-                    Object::Real(1.0),
-                    Object::Real(1.0),
-                ],
+                vec![Object::Real(1.0), Object::Real(1.0), Object::Real(1.0)],
             ),
             Operation::new("Tj", vec![Object::string_literal("HIDDEN")]),
             // Restore state (back to black)
@@ -963,8 +1352,14 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("HIDDEN"), "Text after white color should be filtered");
-        assert!(text.contains("Visible"), "Text after state restore should be visible");
+        assert!(
+            !text.contains("HIDDEN"),
+            "Text after white color should be filtered"
+        );
+        assert!(
+            text.contains("Visible"),
+            "Text after state restore should be visible"
+        );
         assert_eq!(stats.white_text_filtered, 1);
     }
 
@@ -1020,7 +1415,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("CMYK WHITE"), "CMYK white text should be filtered");
+        assert!(
+            !text.contains("CMYK WHITE"),
+            "CMYK white text should be filtered"
+        );
         assert_eq!(stats.white_text_filtered, 1);
     }
 
@@ -1047,7 +1445,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(!text.contains("TM OFF PAGE"), "Text positioned off-page via Tm should be filtered");
+        assert!(
+            !text.contains("TM OFF PAGE"),
+            "Text positioned off-page via Tm should be filtered"
+        );
         assert_eq!(stats.offpage_text_filtered, 1);
     }
 
@@ -1064,7 +1465,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(text.contains("Borderline size"), "Font size 3.0 should not be filtered");
+        assert!(
+            text.contains("Borderline size"),
+            "Font size 3.0 should not be filtered"
+        );
         assert_eq!(stats.micro_text_filtered, 0);
     }
 
@@ -1077,11 +1481,7 @@ mod tests {
             Operation::new("Td", vec![100.into(), 700.into()]),
             Operation::new(
                 "rg",
-                vec![
-                    Object::Real(0.90),
-                    Object::Real(0.90),
-                    Object::Real(0.90),
-                ],
+                vec![Object::Real(0.90), Object::Real(0.90), Object::Real(0.90)],
             ),
             Operation::new("Tj", vec![Object::string_literal("Gray but not white")]),
             Operation::new("ET", vec![]),
@@ -1089,7 +1489,10 @@ mod tests {
 
         let pdf_data = create_test_pdf(ops);
         let (text, stats) = extract_text(&pdf_data).unwrap();
-        assert!(text.contains("Gray but not white"), "Color 0.90 should not be filtered");
+        assert!(
+            text.contains("Gray but not white"),
+            "Color 0.90 should not be filtered"
+        );
         assert_eq!(stats.white_text_filtered, 0);
     }
 }

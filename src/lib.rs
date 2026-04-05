@@ -34,6 +34,7 @@
 //! ```
 
 pub mod charset;
+pub mod cleaner;
 pub mod datamark;
 pub mod error;
 pub mod extractor;
