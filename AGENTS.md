@@ -276,3 +276,5 @@ python reference_toolkit/pdf_injector.py test.pdf -t ocg -p "FLAG" -o test_ocg.p
 - [x] 编写单元测试
 - [x] 错误处理完善
 - [x] 性能优化
+
+**Completed**: `98fd7e0`
