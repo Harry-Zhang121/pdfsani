@@ -5,6 +5,11 @@ edition = "2021"
 description = "A deterministic PDF prompt injection sanitizer for LLM/RAG pipelines"
 license = "MIT"
 authors = ["Harry Zhang"]
+repository = "https://github.com/Harry-Zhang121/pdfsani"
+homepage = "https://github.com/Harry-Zhang121/pdfsani"
+readme = "README.md"
+keywords = ["pdf", "prompt-injection", "llm", "sanitizer", "security"]
+categories = ["command-line-utilities", "text-processing"]
 
 [dependencies]
 # PDF parsing

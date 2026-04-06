@@ -285,3 +285,11 @@ python reference_toolkit/pdf_injector.py test.pdf -t ocg -p "FLAG" -o test_ocg.p
 - [x] 面向日常 AI 用户，确保 PDF 内容安全传递给 LLM
 
 **Completed**: `d30aea7`
+
+### 阶段 8: 发布 & CI/CD
+- [x] 补充 `Cargo.toml` crates.io 元数据 (repository, keywords, categories, readme)
+- [x] 编写 `README.md` (项目亮点、安装方式、使用示例、Agent Skill 安装指南)
+- [x] 创建 GitHub 仓库并推送
+- [x] 配置 CI 工作流 (`.github/workflows/ci.yml`: test + clippy + fmt)
+- [x] 配置 Release 工作流 (`.github/workflows/release.yml`: 4 平台自动构建)
+- [x] 标记 `v0.1.0` 并推送，触发首次发布
