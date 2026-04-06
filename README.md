@@ -2,7 +2,7 @@
 
 **Deterministic PDF prompt injection sanitizer for LLM and RAG pipelines.**
 
-PDFs can carry invisible attack payloads -- white text, micro fonts, off-page coordinates, zero-width characters, metadata fields, hidden layers -- that hijack LLMs into following attacker instructions. `pdfsani` physically strips every known attack surface from a PDF before its content reaches an AI system.
+Indirect prompt injection via PDF is a growing attack vector. An attacker embeds invisible instructions in a PDF -- white-on-white text, 1pt font, zero-width Unicode characters, hidden layers, metadata payloads -- and when an AI system reads that PDF, it silently follows the attacker's instructions instead of the user's. `pdfsani` physically strips every known attack surface from a PDF at the byte level before its content ever reaches an AI system, making this class of attack impossible.
 
 ## Highlights
 
@@ -11,10 +11,6 @@ PDFs can carry invisible attack payloads -- white text, micro fonts, off-page co
 **Fast** -- A single 2.5MB statically-optimized Rust binary. Processes typical PDFs in single-digit milliseconds. No runtime dependencies, no interpreters, no containers.
 
 **Agent-ready** -- Ships with a built-in agent skill (`.agents/skills/pdfsani/SKILL.md`) that teaches AI coding agents how to use `pdfsani` automatically. Drop it into your agent's skill directory and every PDF your AI reads goes through sanitization first -- zero configuration needed.
-
-## The Threat
-
-Indirect prompt injection via PDF is a growing attack vector. An attacker embeds invisible instructions in a PDF -- using techniques like white-on-white text, 1pt font, or zero-width Unicode characters -- and when an AI system reads that PDF, it silently follows the attacker's instructions instead of the user's. `pdfsani` makes this impossible by removing the attack payload at the byte level before the AI ever sees it.
 
 ## Install
 
@@ -55,6 +51,19 @@ cd pdfsani
 cargo build --release
 # Binary is at target/release/pdfsani
 ```
+
+## Agent Skill
+
+`pdfsani` ships with an agent skill file that teaches AI coding agents to automatically sanitize PDFs before reading them. To install:
+
+```bash
+# Copy the skill to your agent's skill directory
+cp -r .agents/skills/pdfsani ~/.agents/skills/
+```
+
+Once installed, your AI agent will know to run `pdfsani` whenever you ask it to read, summarize, or analyze a PDF -- protecting you from prompt injection without any manual steps.
+
+The skill covers: when to sanitize, which subcommand to use, how to interpret removal stats, datamarking for defense-in-depth, error handling, and pipeline patterns.
 
 ## Quick Start
 
@@ -143,19 +152,6 @@ Use `--format json` to get structured output with removal statistics:
 ```
 
 Non-zero values in `content_filtered` are strong indicators of prompt injection attempts.
-
-## Agent Skill
-
-`pdfsani` ships with an agent skill file that teaches AI coding agents to automatically sanitize PDFs before reading them. To install:
-
-```bash
-# Copy the skill to your agent's skill directory
-cp -r .agents/skills/pdfsani ~/.agents/skills/
-```
-
-Once installed, your AI agent will know to run `pdfsani` whenever you ask it to read, summarize, or analyze a PDF -- protecting you from prompt injection without any manual steps.
-
-The skill covers: when to sanitize, which subcommand to use, how to interpret removal stats, datamarking for defense-in-depth, error handling, and pipeline patterns.
 
 ## License
 
