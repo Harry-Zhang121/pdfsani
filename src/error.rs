@@ -51,14 +51,6 @@ pub enum PdfsaniError {
     /// PDF parsing error
     #[error("PDF parsing error: {0}")]
     PdfParseError(String),
-
-    /// Output file required but not specified
-    #[error("Output file (-o/--output) is required for this operation")]
-    OutputRequired,
-
-    /// Invalid output format
-    #[error("Invalid output format: {0}. Expected 'text' or 'json'")]
-    InvalidFormat(String),
 }
 
 /// Result type alias for pdfsani operations

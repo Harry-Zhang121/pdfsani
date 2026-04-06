@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use log::{error, info};
+use log::info;
 
 use pdfsani::charset::sanitize_text;
 use pdfsani::datamark::generate_datamark;
@@ -36,6 +36,14 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Extract sanitized text from a PDF file
+    #[command(after_help = "\
+Examples:
+  pdfsani extract input.pdf
+  pdfsani extract input.pdf -o clean.txt
+  pdfsani extract input.pdf --format json -o result.json
+  pdfsani extract input.pdf --datamark -o safe.txt
+  cat input.pdf | pdfsani extract - -o clean.txt
+  pdfsani extract input.pdf -v -o clean.txt")]
     Extract {
         /// Input PDF file path, use "-" to read from stdin
         #[arg(value_name = "INPUT")]
@@ -55,14 +63,18 @@ enum Commands {
     },
 
     /// Clean a PDF file and output sanitized PDF
+    #[command(after_help = "\
+Examples:
+  pdfsani clean input.pdf -o sanitized.pdf
+  cat input.pdf | pdfsani clean - -o sanitized.pdf")]
     Clean {
         /// Input PDF file path, use "-" to read from stdin
         #[arg(value_name = "INPUT")]
         input: String,
 
-        /// Output PDF file path (required)
-        #[arg(short, long, value_name = "FILE")]
-        output: Option<PathBuf>,
+        /// Output PDF file path
+        #[arg(short, long, value_name = "FILE", required = true)]
+        output: PathBuf,
     },
 }
 
@@ -90,15 +102,17 @@ fn main() -> ExitCode {
             format,
             datamark,
         } => run_extract(&input, output.as_deref(), format, datamark),
-        Commands::Clean { input, output } => run_clean(&input, output.as_deref()),
+        Commands::Clean { input, output } => run_clean(&input, &output),
     };
 
     // Handle result
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            error!("{}", e);
             eprintln!("Error: {}", e);
+            if let Some(hint) = error_hint(&e) {
+                eprintln!("  {}", hint);
+            }
             ExitCode::FAILURE
         }
     }
@@ -116,10 +130,35 @@ fn init_logger(verbose: bool) {
             .init();
     } else {
         env_logger::Builder::from_env(env)
-            .filter_level(log::LevelFilter::Error)
+            .filter_level(log::LevelFilter::Off)
             .target(env_logger::Target::Stderr)
             .init();
     }
+}
+
+/// Provide an actionable hint for a given error
+fn error_hint(e: &PdfsaniError) -> Option<String> {
+    match e {
+        PdfsaniError::FileNotFound(path) => Some(format!(
+            "pdfsani extract <existing-file.pdf> -o clean.txt\n  File '{}' does not exist. Check the path.",
+            path.display()
+        )),
+        PdfsaniError::EmptyInput => Some(
+            "pdfsani extract <non-empty-file.pdf>\n  The input file has 0 bytes.".to_string(),
+        ),
+        PdfsaniError::InvalidPdf(_) => Some(
+            "Ensure the input is a valid, non-corrupted PDF file.".to_string(),
+        ),
+        PdfsaniError::EncryptedPdf => Some(
+            "Decrypt the PDF first, then retry:\n  pdfsani extract <decrypted.pdf>".to_string(),
+        ),
+        _ => None,
+    }
+}
+
+/// Print a one-line success summary to stderr
+fn print_summary(parts: &[&str]) {
+    eprintln!("{}", parts.join(", "));
 }
 
 /// Read input from file or stdin
@@ -261,18 +300,37 @@ fn run_extract(
 
     write_output(output, output_data.as_bytes())?;
 
+    // Success summary to stderr
+    let threats_found = extract_stats.white_text_filtered
+        + extract_stats.micro_text_filtered
+        + extract_stats.offpage_text_filtered
+        + extract_stats.ocg_text_filtered;
+    let chars_removed = filter_stats.zero_width_removed
+        + filter_stats.unicode_tags_removed
+        + filter_stats.bidi_control_removed
+        + filter_stats.pua_removed
+        + filter_stats.control_chars_removed;
+
+    let mut summary_parts: Vec<String> = vec![
+        format!("pages={}", extract_stats.total_pages),
+        format!("threats_filtered={}", threats_found),
+        format!("chars_removed={}", chars_removed),
+    ];
+    if stats.metadata_removed {
+        summary_parts.push("metadata=stripped".to_string());
+    }
+    let refs: Vec<&str> = summary_parts.iter().map(|s| s.as_str()).collect();
+    print_summary(&refs);
+
     info!("Extract command completed successfully");
     Ok(())
 }
 
 /// Run the clean command
-fn run_clean(input: &str, output: Option<&std::path::Path>) -> Result<()> {
+fn run_clean(input: &str, output_path: &std::path::Path) -> Result<()> {
     info!("Starting clean command");
     info!("Input: {}", input);
-    info!("Output: {:?}", output);
-
-    // Binary PDF output cannot go to stdout meaningfully
-    let output_path = output.ok_or(PdfsaniError::OutputRequired)?;
+    info!("Output: {:?}", output_path);
 
     // Read input PDF
     let pdf_data = read_input(input)?;
@@ -310,6 +368,33 @@ fn run_clean(input: &str, output: Option<&std::path::Path>) -> Result<()> {
         path: output_path.to_path_buf(),
         source: e,
     })?;
+
+    // Success summary to stderr
+    let threats_found = clean_stats.white_text_filtered
+        + clean_stats.micro_text_filtered
+        + clean_stats.offpage_text_filtered
+        + clean_stats.ocg_text_filtered;
+
+    let mut summary_parts: Vec<String> = vec![
+        format!(
+            "wrote {} ({} bytes)",
+            output_path.display(),
+            final_pdf.len()
+        ),
+        format!("threats_filtered={}", threats_found),
+        format!("zwc_removed={}", clean_stats.zwc_removed),
+    ];
+    if sanitize_stats.metadata_removed {
+        summary_parts.push("metadata=stripped".to_string());
+    }
+    if sanitize_stats.hidden_layers_removed > 0 {
+        summary_parts.push(format!(
+            "hidden_layers_removed={}",
+            sanitize_stats.hidden_layers_removed
+        ));
+    }
+    let refs: Vec<&str> = summary_parts.iter().map(|s| s.as_str()).collect();
+    print_summary(&refs);
 
     info!(
         "Clean command completed: wrote {} bytes to {}",
