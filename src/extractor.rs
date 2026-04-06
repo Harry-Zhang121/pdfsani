@@ -112,6 +112,14 @@ pub fn extract_text(pdf_data: &[u8]) -> Result<(String, ExtractStats)> {
         PdfsaniError::PdfParseError(format!("Failed to load PDF for text extraction: {}", e))
     })?;
 
+    extract_text_from_doc(&doc)
+}
+
+/// Extract visible text from an already-loaded PDF Document.
+/// This avoids re-parsing bytes when the Document is already in memory.
+pub fn extract_text_from_doc(doc: &Document) -> Result<(String, ExtractStats)> {
+    log::info!("Starting text extraction from Document...");
+
     let pages = doc.get_pages();
     let mut stats = ExtractStats {
         total_pages: pages.len(),
@@ -129,7 +137,7 @@ pub fn extract_text(pdf_data: &[u8]) -> Result<(String, ExtractStats)> {
     for (page_num, page_id) in &sorted_pages {
         log::debug!("Processing page {}", page_num);
 
-        let media_box = get_page_media_box(&doc, *page_id);
+        let media_box = get_page_media_box(doc, *page_id);
         log::debug!(
             "Page {} MediaBox: x={}, y={}, w={}, h={}",
             page_num,
@@ -139,7 +147,7 @@ pub fn extract_text(pdf_data: &[u8]) -> Result<(String, ExtractStats)> {
             media_box.height
         );
 
-        let page_text = extract_page_text(&doc, *page_id, &media_box, &mut stats)?;
+        let page_text = extract_page_text(doc, *page_id, &media_box, &mut stats)?;
 
         if !page_text.is_empty() {
             if !full_text.is_empty() {

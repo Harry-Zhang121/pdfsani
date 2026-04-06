@@ -12,12 +12,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 use log::{error, info};
 
 use pdfsani::charset::sanitize_text;
-use pdfsani::cleaner::clean_content_streams;
 use pdfsani::datamark::generate_datamark;
 use pdfsani::error::{PdfsaniError, Result};
-use pdfsani::extractor::extract_text;
 use pdfsani::output::{format_json, format_text};
-use pdfsani::sanitizer::sanitize_pdf_structure;
 
 /// PDF Prompt Injection Sanitizer
 ///
@@ -200,8 +197,11 @@ fn run_extract(
     let pdf_data = read_input(input)?;
     info!("Successfully read {} bytes of PDF data", pdf_data.len());
 
-    // Phase 2: Sanitize PDF structure
-    let (sanitized_data, stats) = sanitize_pdf_structure(&pdf_data)?;
+    // Load PDF once
+    let mut doc = pdfsani::sanitizer::load_pdf(&pdf_data)?;
+
+    // Phase 2: Sanitize PDF structure (in-place)
+    let stats = pdfsani::sanitizer::sanitize_document(&mut doc);
 
     info!(
         "Sanitization stats: metadata_removed={}, forms_removed={}, annotations_removed={}, hidden_layers_removed={}",
@@ -211,10 +211,10 @@ fn run_extract(
         stats.hidden_layers_removed
     );
 
-    // Phase 3: Extract text from sanitized PDF
+    // Phase 3: Extract text from Document (no re-parse)
     let start_time = Instant::now();
 
-    let (raw_text, extract_stats) = extract_text(&sanitized_data)?;
+    let (raw_text, extract_stats) = pdfsani::extractor::extract_text_from_doc(&doc)?;
     info!(
         "Text extraction stats: white_filtered={}, micro_filtered={}, offpage_filtered={}, ocg_filtered={}",
         extract_stats.white_text_filtered,
@@ -278,8 +278,11 @@ fn run_clean(input: &str, output: Option<&std::path::Path>) -> Result<()> {
     let pdf_data = read_input(input)?;
     info!("Successfully read {} bytes of PDF data", pdf_data.len());
 
-    // Phase 2: Structure-level sanitization (metadata, forms, annotations, OCG objects)
-    let (structure_cleaned, sanitize_stats) = sanitize_pdf_structure(&pdf_data)?;
+    // Load PDF once
+    let mut doc = pdfsani::sanitizer::load_pdf(&pdf_data)?;
+
+    // Phase 2: Structure-level sanitization (in-place)
+    let sanitize_stats = pdfsani::sanitizer::sanitize_document(&mut doc);
     info!(
         "Structure sanitization: metadata_removed={}, forms_removed={}, annotations_removed={}, hidden_layers_removed={}",
         sanitize_stats.metadata_removed,
@@ -288,8 +291,8 @@ fn run_clean(input: &str, output: Option<&std::path::Path>) -> Result<()> {
         sanitize_stats.hidden_layers_removed,
     );
 
-    // Phase 5: Content-stream level cleaning (hidden text ops + ZWC)
-    let (final_pdf, clean_stats) = clean_content_streams(&structure_cleaned)?;
+    // Phase 5: Content-stream level cleaning (in-place)
+    let clean_stats = pdfsani::cleaner::clean_content_streams_doc(&mut doc)?;
     info!(
         "Content-stream cleaning: white={}, micro={}, offpage={}, ocg={}, zwc_bytes={}",
         clean_stats.white_text_filtered,
@@ -298,6 +301,9 @@ fn run_clean(input: &str, output: Option<&std::path::Path>) -> Result<()> {
         clean_stats.ocg_text_filtered,
         clean_stats.zwc_removed,
     );
+
+    // Save once
+    let final_pdf = pdfsani::sanitizer::save_pdf(&mut doc)?;
 
     // Write sanitized PDF to output file
     fs::write(output_path, &final_pdf).map_err(|e| PdfsaniError::WriteError {

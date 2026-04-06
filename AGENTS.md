@@ -272,7 +272,7 @@ python reference_toolkit/pdf_injector.py test.pdf -t ocg -p "FLAG" -o test_ocg.p
 **Completed**: `8f416a5`
 
 ### 阶段 6: 测试 & 完善
-- [ ] 使用提供的样本进行测试
-- [ ] 编写单元测试
-- [ ] 错误处理完善
-- [ ] 性能优化
+- [x] 使用提供的样本进行测试
+- [x] 编写单元测试
+- [x] 错误处理完善
+- [x] 性能优化

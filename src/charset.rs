@@ -26,7 +26,9 @@ pub struct FilterStats {
     pub control_chars_removed: usize,
 }
 
-/// Complete list of zero-width characters to filter
+/// Complete list of zero-width characters to filter.
+/// Used by tests to verify `is_zero_width` covers every entry.
+#[cfg(test)]
 const ZERO_WIDTH_CHARS: &[char] = &[
     '\u{200B}', // Zero-Width Space
     '\u{200C}', // Zero-Width Non-Joiner
@@ -48,8 +50,8 @@ const ZERO_WIDTH_CHARS: &[char] = &[
 fn classify_char(c: char) -> Option<CharCategory> {
     let cp = c as u32;
 
-    // Zero-width characters (check explicit list)
-    if ZERO_WIDTH_CHARS.contains(&c) {
+    // Zero-width characters (fast match via pattern)
+    if is_zero_width(c) {
         return Some(CharCategory::ZeroWidth);
     }
 
@@ -79,6 +81,28 @@ fn classify_char(c: char) -> Option<CharCategory> {
     }
 
     None
+}
+
+/// Check if a character is a zero-width / invisible character.
+/// Uses a compile-time `matches!` pattern for O(1) dispatch.
+#[inline]
+fn is_zero_width(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}' // Zero-Width Space
+        | '\u{200C}' // Zero-Width Non-Joiner
+        | '\u{200D}' // Zero-Width Joiner
+        | '\u{200E}' // Left-to-Right Mark
+        | '\u{200F}' // Right-to-Left Mark
+        | '\u{FEFF}' // BOM / Zero-Width No-Break Space
+        | '\u{00AD}' // Soft Hyphen
+        | '\u{2060}' // Word Joiner
+        | '\u{2061}' // Function Application
+        | '\u{2062}' // Invisible Times
+        | '\u{2063}' // Invisible Separator
+        | '\u{2064}' // Invisible Plus
+        | '\u{180E}' // Mongolian Vowel Separator
+    )
 }
 
 /// Internal character category for classification

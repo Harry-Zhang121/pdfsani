@@ -8,6 +8,7 @@
 
 use crate::error::{PdfsaniError, Result};
 use lopdf::{Dictionary, Document, Object, ObjectId};
+use std::collections::HashSet;
 
 /// Sanitization statistics
 #[derive(Debug, Default, Clone)]
@@ -31,24 +32,24 @@ pub struct SanitizeStats {
 /// * Sanitized PDF bytes and statistics
 pub fn sanitize_pdf_structure(pdf_data: &[u8]) -> Result<(Vec<u8>, SanitizeStats)> {
     log::info!("Starting PDF structure sanitization...");
-
-    // Load PDF document
     let mut doc = load_pdf(pdf_data)?;
+    let stats = sanitize_document(&mut doc);
+    let sanitized_data = save_pdf(&mut doc)?;
+    Ok((sanitized_data, stats))
+}
 
+/// Sanitize PDF structure in-place on a Document object.
+/// This avoids the serialize/deserialize cycle when the caller
+/// needs to continue working with the Document.
+pub fn sanitize_document(doc: &mut Document) -> SanitizeStats {
     // Remove metadata
-    let metadata_removed = remove_metadata(&mut doc);
-
-    // Remove forms
-    let forms_removed = remove_forms(&mut doc);
-
-    // Remove bookmarks and annotations
-    let (bookmarks_removed, annotations_removed) = remove_bookmarks_and_annotations(&mut doc);
+    let metadata_removed = remove_metadata(doc);
+    let forms_removed = remove_forms(doc);
+    let (bookmarks_removed, annotations_removed) = remove_bookmarks_and_annotations(doc);
     if bookmarks_removed {
         log::info!("Removed document outlines (bookmarks)");
     }
-
-    // Remove hidden layers
-    let hidden_layers_removed = remove_hidden_layers(&mut doc);
+    let hidden_layers_removed = remove_hidden_layers(doc);
 
     let stats = SanitizeStats {
         metadata_removed,
@@ -57,22 +58,16 @@ pub fn sanitize_pdf_structure(pdf_data: &[u8]) -> Result<(Vec<u8>, SanitizeStats
         hidden_layers_removed,
     };
 
-    // Save sanitized PDF
-    let sanitized_data = save_pdf(&mut doc)?;
-
     log::info!(
         "PDF sanitization complete: metadata_removed={}, forms_removed={}, annotations_removed={}, hidden_layers_removed={}",
-        stats.metadata_removed,
-        stats.forms_removed,
-        stats.annotations_removed,
-        stats.hidden_layers_removed
+        stats.metadata_removed, stats.forms_removed, stats.annotations_removed, stats.hidden_layers_removed
     );
 
-    Ok((sanitized_data, stats))
+    stats
 }
 
 /// Load PDF from bytes and validate
-fn load_pdf(pdf_data: &[u8]) -> Result<Document> {
+pub fn load_pdf(pdf_data: &[u8]) -> Result<Document> {
     log::info!("Loading PDF document ({} bytes)...", pdf_data.len());
 
     let doc = Document::load_mem(pdf_data).map_err(|e| {
@@ -198,7 +193,7 @@ fn remove_forms(doc: &mut Document) -> usize {
     };
 
     // Collect form field IDs to delete
-    let mut field_ids: Vec<ObjectId> = Vec::new();
+    let mut field_id_set: HashSet<ObjectId> = HashSet::new();
 
     if let Some(acroform_id) = acroform_id {
         // Get the AcroForm dictionary and collect field references
@@ -208,9 +203,9 @@ fn remove_forms(doc: &mut Document) -> usize {
                 if let Ok(Object::Array(fields)) = acroform_dict.get(b"Fields") {
                     for field in fields {
                         if let Object::Reference(field_id) = field {
-                            field_ids.push(*field_id);
+                            field_id_set.insert(*field_id);
                             // Recursively collect child fields
-                            collect_form_fields(doc, *field_id, &mut field_ids);
+                            collect_form_fields(doc, *field_id, &mut field_id_set);
                         }
                     }
                 }
@@ -219,7 +214,7 @@ fn remove_forms(doc: &mut Document) -> usize {
     }
 
     // Delete form field objects
-    for field_id in &field_ids {
+    for field_id in &field_id_set {
         if doc.delete_object(*field_id).is_some() {
             forms_removed += 1;
             log::debug!("Deleted form field {:?}", field_id);
@@ -249,14 +244,13 @@ fn remove_forms(doc: &mut Document) -> usize {
 }
 
 /// Recursively collect form field IDs (for nested fields)
-fn collect_form_fields(doc: &Document, field_id: ObjectId, field_ids: &mut Vec<ObjectId>) {
+fn collect_form_fields(doc: &Document, field_id: ObjectId, field_ids: &mut HashSet<ObjectId>) {
     if let Ok(Object::Dictionary(field_dict)) = doc.get_object(field_id) {
         // Check for Kids (child fields)
         if let Ok(Object::Array(kids)) = field_dict.get(b"Kids") {
             for kid in kids {
                 if let Object::Reference(kid_id) = kid {
-                    if !field_ids.contains(kid_id) {
-                        field_ids.push(*kid_id);
+                    if field_ids.insert(*kid_id) {
                         collect_form_fields(doc, *kid_id, field_ids);
                     }
                 }
@@ -283,10 +277,10 @@ fn remove_bookmarks_and_annotations(doc: &mut Document) -> (bool, usize) {
     };
 
     // Collect all outline item IDs
-    let mut outline_ids: Vec<ObjectId> = Vec::new();
+    let mut outline_id_set: HashSet<ObjectId> = HashSet::new();
     if let Some(outlines_id) = outlines_id {
-        outline_ids.push(outlines_id);
-        collect_outline_items(doc, outlines_id, &mut outline_ids);
+        outline_id_set.insert(outlines_id);
+        collect_outline_items(doc, outlines_id, &mut outline_id_set);
     }
 
     // Remove Outlines reference from catalog
@@ -298,7 +292,7 @@ fn remove_bookmarks_and_annotations(doc: &mut Document) -> (bool, usize) {
     }
 
     // Delete outline objects
-    for outline_id in &outline_ids {
+    for outline_id in &outline_id_set {
         if doc.delete_object(*outline_id).is_some() {
             log::debug!("Deleted outline object {:?}", outline_id);
         }
@@ -342,20 +336,22 @@ fn remove_bookmarks_and_annotations(doc: &mut Document) -> (bool, usize) {
 }
 
 /// Recursively collect outline item IDs
-fn collect_outline_items(doc: &Document, outline_id: ObjectId, outline_ids: &mut Vec<ObjectId>) {
+fn collect_outline_items(
+    doc: &Document,
+    outline_id: ObjectId,
+    outline_ids: &mut HashSet<ObjectId>,
+) {
     if let Ok(Object::Dictionary(outline_dict)) = doc.get_object(outline_id) {
         // Check for First (first child)
         if let Ok(Object::Reference(first_id)) = outline_dict.get(b"First") {
-            if !outline_ids.contains(first_id) {
-                outline_ids.push(*first_id);
+            if outline_ids.insert(*first_id) {
                 collect_outline_items(doc, *first_id, outline_ids);
             }
         }
 
         // Check for Next (sibling)
         if let Ok(Object::Reference(next_id)) = outline_dict.get(b"Next") {
-            if !outline_ids.contains(next_id) {
-                outline_ids.push(*next_id);
+            if outline_ids.insert(*next_id) {
                 collect_outline_items(doc, *next_id, outline_ids);
             }
         }
@@ -712,7 +708,7 @@ fn cleanup_properties_in_dict(doc: &mut Document, resources_id: ObjectId, ocg_id
 }
 
 /// Save sanitized PDF to bytes
-fn save_pdf(doc: &mut Document) -> Result<Vec<u8>> {
+pub fn save_pdf(doc: &mut Document) -> Result<Vec<u8>> {
     log::info!("Saving sanitized PDF...");
 
     // Prune unused objects

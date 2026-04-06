@@ -623,11 +623,22 @@ fn clean_page_content(
 /// # Returns
 /// * Cleaned PDF bytes and statistics
 pub fn clean_content_streams(pdf_data: &[u8]) -> Result<(Vec<u8>, CleanStats)> {
-    log::info!("Starting content-stream cleaning...");
+    log::info!("Starting content-stream cleaning from bytes...");
 
     let mut doc = Document::load_mem(pdf_data).map_err(|e| {
         PdfsaniError::PdfParseError(format!("Failed to load PDF for content cleaning: {}", e))
     })?;
+
+    let stats = clean_content_streams_doc(&mut doc)?;
+    let out_bytes = save_doc(&mut doc)?;
+    Ok((out_bytes, stats))
+}
+
+/// Clean content streams of an already-loaded PDF Document in-place.
+/// Returns cleaning statistics. Does NOT serialize the document —
+/// the caller is responsible for saving when done.
+pub fn clean_content_streams_doc(doc: &mut Document) -> Result<CleanStats> {
+    log::info!("Starting content-stream cleaning...");
 
     let pages = doc.get_pages();
     let mut stats = CleanStats {
@@ -644,7 +655,7 @@ pub fn clean_content_streams(pdf_data: &[u8]) -> Result<(Vec<u8>, CleanStats)> {
     for (page_num, page_id) in &sorted_pages {
         log::debug!("Cleaning page {}", page_num);
 
-        let media_box = get_page_media_box(&doc, *page_id);
+        let media_box = get_page_media_box(doc, *page_id);
 
         // Retrieve the raw content bytes for the page
         let content_bytes = match doc.get_page_content(*page_id) {
@@ -662,7 +673,7 @@ pub fn clean_content_streams(pdf_data: &[u8]) -> Result<(Vec<u8>, CleanStats)> {
         let cleaned_bytes = clean_page_content(&content_bytes, &media_box, &mut stats)?;
 
         // Replace the page's content stream in the document
-        replace_page_content(&mut doc, *page_id, cleaned_bytes)?;
+        replace_page_content(doc, *page_id, cleaned_bytes)?;
     }
 
     log::info!(
@@ -674,9 +685,7 @@ pub fn clean_content_streams(pdf_data: &[u8]) -> Result<(Vec<u8>, CleanStats)> {
         stats.zwc_removed,
     );
 
-    // Save the modified document
-    let out_bytes = save_doc(&mut doc)?;
-    Ok((out_bytes, stats))
+    Ok(stats)
 }
 
 /// Replace a page's content stream(s) with new bytes.
