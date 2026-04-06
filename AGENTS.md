@@ -278,3 +278,8 @@ python reference_toolkit/pdf_injector.py test.pdf -t ocg -p "FLAG" -o test_ocg.p
 - [x] 性能优化
 
 **Completed**: `98fd7e0`
+
+### 阶段 7: Agent Skill 创建
+- [x] 创建 `.agents/skills/pdfsani/SKILL.md` agent 技能文件
+- [x] 包含完整的使用场景、指令、示例和安全注意事项
+- [x] 面向日常 AI 用户，确保 PDF 内容安全传递给 LLM
