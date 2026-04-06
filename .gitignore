@@ -1,2 +1,9 @@
 /target
 reference_toolkit/
+test_output/
+demo_output/
+scan_reports/
+pdf_samples/
+playground/
+.opencode/
+opencode.json

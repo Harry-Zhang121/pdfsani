@@ -210,10 +210,8 @@ fn resolve_array<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Vec<Objec
     match obj {
         Object::Array(arr) => Some(arr),
         Object::Reference(id) => {
-            if let Ok(resolved) = doc.get_object(*id) {
-                if let Object::Array(arr) = resolved {
-                    return Some(arr);
-                }
+            if let Ok(Object::Array(arr)) = doc.get_object(*id) {
+                return Some(arr);
             }
             None
         }
@@ -323,7 +321,7 @@ fn extract_page_text(
             "BDC" => {
                 // BDC takes a tag name and properties
                 // If tag is /OC, this is an optional content group
-                if op.operands.len() >= 1 {
+                if !op.operands.is_empty() {
                     if let Object::Name(tag) = &op.operands[0] {
                         if tag == b"OC" {
                             in_ocg_block = true;
@@ -338,9 +336,7 @@ fn extract_page_text(
             }
             "EMC" => {
                 if in_ocg_block {
-                    if ocg_depth > 0 {
-                        ocg_depth -= 1;
-                    }
+                    ocg_depth = ocg_depth.saturating_sub(1);
                     if ocg_depth == 0 {
                         in_ocg_block = false;
                         log::debug!("Exited OCG block");
@@ -364,7 +360,7 @@ fn extract_page_text(
 
             // Text leading
             "TL" => {
-                if op.operands.len() >= 1 {
+                if !op.operands.is_empty() {
                     if let Some(leading) = operand_to_f64(&op.operands[0]) {
                         gs.text_leading = leading;
                     }
@@ -436,7 +432,7 @@ fn extract_page_text(
             }
             // Color operators - Grayscale fill
             "g" => {
-                if op.operands.len() >= 1 {
+                if !op.operands.is_empty() {
                     let gray = operand_to_f64(&op.operands[0]).unwrap_or(0.0);
                     gs.fill_r = gray;
                     gs.fill_g = gray;
@@ -445,7 +441,7 @@ fn extract_page_text(
             }
             // Color operators - Grayscale stroke
             "G" => {
-                if op.operands.len() >= 1 {
+                if !op.operands.is_empty() {
                     let gray = operand_to_f64(&op.operands[0]).unwrap_or(0.0);
                     gs.stroke_r = gray;
                     gs.stroke_g = gray;
@@ -483,7 +479,7 @@ fn extract_page_text(
                 if !in_text_block {
                     continue;
                 }
-                if op.operands.len() >= 1 {
+                if !op.operands.is_empty() {
                     if let Some(text) =
                         decode_text_operand(&op.operands[0], gs.current_font.as_deref(), &font_maps)
                     {
@@ -501,7 +497,7 @@ fn extract_page_text(
                     continue;
                 }
                 // TJ takes an array of strings and numbers
-                if op.operands.len() >= 1 {
+                if !op.operands.is_empty() {
                     if let Object::Array(arr) = &op.operands[0] {
                         if let Some(reason) = check_text_visibility(&gs, media_box, in_ocg_block) {
                             // Count each string segment as one filter hit
@@ -542,7 +538,7 @@ fn extract_page_text(
                 if !in_text_block {
                     continue;
                 }
-                if op.operands.len() >= 1 {
+                if !op.operands.is_empty() {
                     if let Some(text) =
                         decode_text_operand(&op.operands[0], gs.current_font.as_deref(), &font_maps)
                     {
@@ -860,14 +856,9 @@ fn parse_bfchar_sections(text: &str, map: &mut HashMap<Vec<u8>, String>) {
         let section = &after_start[..end];
         let mut chars = section.chars().peekable();
 
-        loop {
-            let src = match parse_next_hex_token(&mut chars) {
-                Some(h) => h,
-                None => break,
-            };
-            let dst = match parse_next_hex_token(&mut chars) {
-                Some(h) => h,
-                None => break,
+        while let Some(src) = parse_next_hex_token(&mut chars) {
+            let Some(dst) = parse_next_hex_token(&mut chars) else {
+                break;
             };
             map.insert(src, hex_bytes_to_unicode_string(&dst));
         }

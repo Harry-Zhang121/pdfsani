@@ -6,34 +6,12 @@
 //!   datamark boundary (see [`crate::datamark`]).
 //! * [`format_json`] – serializes all processing statistics and the cleaned text
 //!   into a pretty-printed JSON document.
-//!
-//! The [`OutputFormat`] enum is used by the CLI to select the mode at runtime.
 
 use serde::Serialize;
 
 use crate::charset::FilterStats;
 use crate::extractor::ExtractStats;
 use crate::sanitizer::SanitizeStats;
-
-/// Output format enumeration
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OutputFormat {
-    #[default]
-    Text,
-    Json,
-}
-
-impl std::str::FromStr for OutputFormat {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "text" => Ok(OutputFormat::Text),
-            "json" => Ok(OutputFormat::Json),
-            _ => Err(format!("Invalid format: {}. Expected 'text' or 'json'", s)),
-        }
-    }
-}
 
 /// Top-level JSON output structure
 #[derive(Debug, Serialize)]
@@ -180,31 +158,6 @@ mod tests {
 
     fn default_extract_stats() -> ExtractStats {
         ExtractStats::default()
-    }
-
-    // ── OutputFormat::from_str ─────────────────────────────────────────────
-
-    #[test]
-    fn test_output_format_from_str_text() {
-        use std::str::FromStr;
-        assert_eq!(OutputFormat::from_str("text").unwrap(), OutputFormat::Text);
-        assert_eq!(OutputFormat::from_str("TEXT").unwrap(), OutputFormat::Text);
-        assert_eq!(OutputFormat::from_str("Text").unwrap(), OutputFormat::Text);
-    }
-
-    #[test]
-    fn test_output_format_from_str_json() {
-        use std::str::FromStr;
-        assert_eq!(OutputFormat::from_str("json").unwrap(), OutputFormat::Json);
-        assert_eq!(OutputFormat::from_str("JSON").unwrap(), OutputFormat::Json);
-    }
-
-    #[test]
-    fn test_output_format_from_str_invalid() {
-        use std::str::FromStr;
-        assert!(OutputFormat::from_str("xml").is_err());
-        assert!(OutputFormat::from_str("").is_err());
-        assert!(OutputFormat::from_str("markdown").is_err());
     }
 
     // ── CharacterStats::from ───────────────────────────────────────────────

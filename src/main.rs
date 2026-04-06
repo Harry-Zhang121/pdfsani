@@ -3,7 +3,7 @@
 //! CLI tool for sanitizing PDF files before feeding them to LLM/RAG pipelines.
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -129,11 +129,17 @@ fn init_logger(verbose: bool) {
 fn read_input(input: &str) -> Result<Vec<u8>> {
     if input == "-" {
         info!("Reading PDF from stdin");
+        if std::io::stdin().is_terminal() {
+            eprintln!("Warning: Reading from stdin but terminal is interactive. Pipe data or press Ctrl+D to end input.");
+        }
         let mut buffer = Vec::new();
         io::stdin()
             .read_to_end(&mut buffer)
             .map_err(PdfsaniError::StdinError)?;
         info!("Read {} bytes from stdin", buffer.len());
+        if buffer.is_empty() {
+            return Err(PdfsaniError::EmptyInput);
+        }
         Ok(buffer)
     } else {
         let path = PathBuf::from(input);
@@ -149,6 +155,9 @@ fn read_input(input: &str) -> Result<Vec<u8>> {
         })?;
 
         info!("Read {} bytes from file", buffer.len());
+        if buffer.is_empty() {
+            return Err(PdfsaniError::EmptyInput);
+        }
         Ok(buffer)
     }
 }

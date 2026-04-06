@@ -35,23 +35,27 @@ pub fn sanitize_pdf_structure(pdf_data: &[u8]) -> Result<(Vec<u8>, SanitizeStats
     // Load PDF document
     let mut doc = load_pdf(pdf_data)?;
 
-    let mut stats = SanitizeStats::default();
-
     // Remove metadata
-    stats.metadata_removed = remove_metadata(&mut doc);
+    let metadata_removed = remove_metadata(&mut doc);
 
     // Remove forms
-    stats.forms_removed = remove_forms(&mut doc);
+    let forms_removed = remove_forms(&mut doc);
 
     // Remove bookmarks and annotations
     let (bookmarks_removed, annotations_removed) = remove_bookmarks_and_annotations(&mut doc);
-    stats.annotations_removed = annotations_removed;
     if bookmarks_removed {
         log::info!("Removed document outlines (bookmarks)");
     }
 
     // Remove hidden layers
-    stats.hidden_layers_removed = remove_hidden_layers(&mut doc);
+    let hidden_layers_removed = remove_hidden_layers(&mut doc);
+
+    let stats = SanitizeStats {
+        metadata_removed,
+        forms_removed,
+        annotations_removed,
+        hidden_layers_removed,
+    };
 
     // Save sanitized PDF
     let sanitized_data = save_pdf(&mut doc)?;
@@ -138,21 +142,17 @@ fn remove_metadata(doc: &mut Document) -> bool {
             if let Object::Stream(stream) = obj {
                 // Check if this is an XMP metadata stream
                 if stream.dict.has(b"Type") {
-                    if let Ok(type_obj) = stream.dict.get(b"Type") {
-                        if let Object::Name(name) = type_obj {
-                            if name == b"Metadata" {
-                                return Some(*id);
-                            }
+                    if let Ok(Object::Name(name)) = stream.dict.get(b"Type") {
+                        if name == b"Metadata" {
+                            return Some(*id);
                         }
                     }
                 }
                 // Also check for Subtype = XML
                 if stream.dict.has(b"Subtype") {
-                    if let Ok(subtype_obj) = stream.dict.get(b"Subtype") {
-                        if let Object::Name(name) = subtype_obj {
-                            if name == b"XML" {
-                                return Some(*id);
-                            }
+                    if let Ok(Object::Name(name)) = stream.dict.get(b"Subtype") {
+                        if name == b"XML" {
+                            return Some(*id);
                         }
                     }
                 }
@@ -205,14 +205,12 @@ fn remove_forms(doc: &mut Document) -> usize {
         if let Ok(acroform_obj) = doc.get_object(acroform_id) {
             if let Object::Dictionary(acroform_dict) = acroform_obj.clone() {
                 // Get Fields array
-                if let Ok(fields_obj) = acroform_dict.get(b"Fields") {
-                    if let Object::Array(fields) = fields_obj {
-                        for field in fields {
-                            if let Object::Reference(field_id) = field {
-                                field_ids.push(*field_id);
-                                // Recursively collect child fields
-                                collect_form_fields(doc, *field_id, &mut field_ids);
-                            }
+                if let Ok(Object::Array(fields)) = acroform_dict.get(b"Fields") {
+                    for field in fields {
+                        if let Object::Reference(field_id) = field {
+                            field_ids.push(*field_id);
+                            // Recursively collect child fields
+                            collect_form_fields(doc, *field_id, &mut field_ids);
                         }
                     }
                 }
@@ -252,18 +250,14 @@ fn remove_forms(doc: &mut Document) -> usize {
 
 /// Recursively collect form field IDs (for nested fields)
 fn collect_form_fields(doc: &Document, field_id: ObjectId, field_ids: &mut Vec<ObjectId>) {
-    if let Ok(field_obj) = doc.get_object(field_id) {
-        if let Object::Dictionary(field_dict) = field_obj {
-            // Check for Kids (child fields)
-            if let Ok(kids_obj) = field_dict.get(b"Kids") {
-                if let Object::Array(kids) = kids_obj {
-                    for kid in kids {
-                        if let Object::Reference(kid_id) = kid {
-                            if !field_ids.contains(kid_id) {
-                                field_ids.push(*kid_id);
-                                collect_form_fields(doc, *kid_id, field_ids);
-                            }
-                        }
+    if let Ok(Object::Dictionary(field_dict)) = doc.get_object(field_id) {
+        // Check for Kids (child fields)
+        if let Ok(Object::Array(kids)) = field_dict.get(b"Kids") {
+            for kid in kids {
+                if let Object::Reference(kid_id) = kid {
+                    if !field_ids.contains(kid_id) {
+                        field_ids.push(*kid_id);
+                        collect_form_fields(doc, *kid_id, field_ids);
                     }
                 }
             }
@@ -279,12 +273,8 @@ fn remove_bookmarks_and_annotations(doc: &mut Document) -> (bool, usize) {
 
     // Remove /Outlines from catalog
     let outlines_id: Option<ObjectId> = if let Ok(catalog) = doc.catalog() {
-        if let Ok(outlines_obj) = catalog.get(b"Outlines") {
-            if let Object::Reference(id) = outlines_obj {
-                Some(*id)
-            } else {
-                None
-            }
+        if let Ok(Object::Reference(id)) = catalog.get(b"Outlines") {
+            Some(*id)
         } else {
             None
         }
@@ -353,26 +343,20 @@ fn remove_bookmarks_and_annotations(doc: &mut Document) -> (bool, usize) {
 
 /// Recursively collect outline item IDs
 fn collect_outline_items(doc: &Document, outline_id: ObjectId, outline_ids: &mut Vec<ObjectId>) {
-    if let Ok(outline_obj) = doc.get_object(outline_id) {
-        if let Object::Dictionary(outline_dict) = outline_obj {
-            // Check for First (first child)
-            if let Ok(first_obj) = outline_dict.get(b"First") {
-                if let Object::Reference(first_id) = first_obj {
-                    if !outline_ids.contains(first_id) {
-                        outline_ids.push(*first_id);
-                        collect_outline_items(doc, *first_id, outline_ids);
-                    }
-                }
+    if let Ok(Object::Dictionary(outline_dict)) = doc.get_object(outline_id) {
+        // Check for First (first child)
+        if let Ok(Object::Reference(first_id)) = outline_dict.get(b"First") {
+            if !outline_ids.contains(first_id) {
+                outline_ids.push(*first_id);
+                collect_outline_items(doc, *first_id, outline_ids);
             }
+        }
 
-            // Check for Next (sibling)
-            if let Ok(next_obj) = outline_dict.get(b"Next") {
-                if let Object::Reference(next_id) = next_obj {
-                    if !outline_ids.contains(next_id) {
-                        outline_ids.push(*next_id);
-                        collect_outline_items(doc, *next_id, outline_ids);
-                    }
-                }
+        // Check for Next (sibling)
+        if let Ok(Object::Reference(next_id)) = outline_dict.get(b"Next") {
+            if !outline_ids.contains(next_id) {
+                outline_ids.push(*next_id);
+                collect_outline_items(doc, *next_id, outline_ids);
             }
         }
     }
@@ -394,12 +378,10 @@ fn get_page_annotations(doc: &Document, page_id: ObjectId) -> Vec<ObjectId> {
                 }
                 Object::Reference(annots_ref) => {
                     // Annots might be an indirect reference to an array
-                    if let Ok(annots_array) = doc.get_object(*annots_ref) {
-                        if let Object::Array(annots) = annots_array {
-                            for annot in annots {
-                                if let Object::Reference(annot_id) = annot {
-                                    annot_ids.push(*annot_id);
-                                }
+                    if let Ok(Object::Array(annots)) = doc.get_object(*annots_ref) {
+                        for annot in annots {
+                            if let Object::Reference(annot_id) = annot {
+                                annot_ids.push(*annot_id);
                             }
                         }
                     }
@@ -451,12 +433,10 @@ fn remove_hidden_layers(doc: &mut Document) -> usize {
         None
     };
 
-    if ocp_kind.is_none() {
+    let Some(ocp_kind) = ocp_kind else {
         log::info!("No optional content (layers) found");
         return 0;
-    }
-
-    let ocp_kind = ocp_kind.unwrap();
+    };
 
     // --- Step 2: Collect every OCG object id referenced from /OCProperties -----
     //
@@ -470,12 +450,8 @@ fn remove_hidden_layers(doc: &mut Document) -> usize {
     // Helper closure-like: resolve the OCProperties dictionary
     let ocprops_dict: Option<Dictionary> = match &ocp_kind {
         OcpKind::Indirect(id) => {
-            if let Ok(obj) = doc.get_object(*id) {
-                if let Object::Dictionary(d) = obj {
-                    Some(d.clone())
-                } else {
-                    None
-                }
+            if let Ok(Object::Dictionary(d)) = doc.get_object(*id) {
+                Some(d.clone())
             } else {
                 None
             }
@@ -495,12 +471,10 @@ fn remove_hidden_layers(doc: &mut Document) -> usize {
 
     if let Some(ocprops_dict) = &ocprops_dict {
         // Collect IDs from /OCGs array
-        if let Ok(ocgs_obj) = ocprops_dict.get(b"OCGs") {
-            if let Object::Array(ocgs) = ocgs_obj {
-                for item in ocgs {
-                    if let Object::Reference(id) = item {
-                        all_ocg_ids.push(*id);
-                    }
+        if let Ok(Object::Array(ocgs)) = ocprops_dict.get(b"OCGs") {
+            for item in ocgs {
+                if let Object::Reference(id) = item {
+                    all_ocg_ids.push(*id);
                 }
             }
         }
@@ -524,16 +498,14 @@ fn remove_hidden_layers(doc: &mut Document) -> usize {
         };
 
         if let Some(d_dict) = &d_dict {
-            if let Ok(off_obj) = d_dict.get(b"OFF") {
-                if let Object::Array(off_array) = off_obj {
-                    for item in off_array {
-                        if let Object::Reference(id) = item {
-                            off_layer_ids.push(*id);
-                            if !all_ocg_ids.contains(id) {
-                                all_ocg_ids.push(*id);
-                            }
-                            log::debug!("Found hidden (OFF) layer: {:?}", id);
+            if let Ok(Object::Array(off_array)) = d_dict.get(b"OFF") {
+                for item in off_array {
+                    if let Object::Reference(id) = item {
+                        off_layer_ids.push(*id);
+                        if !all_ocg_ids.contains(id) {
+                            all_ocg_ids.push(*id);
                         }
+                        log::debug!("Found hidden (OFF) layer: {:?}", id);
                     }
                 }
             }
@@ -614,12 +586,8 @@ fn remove_hidden_layers(doc: &mut Document) -> usize {
 fn cleanup_page_properties(doc: &mut Document, page_id: ObjectId, ocg_ids: &[ObjectId]) {
     // Determine if Resources is indirect or inline
     let resources_id_opt: Option<ObjectId> = if let Ok(page_dict) = doc.get_dictionary(page_id) {
-        if let Ok(res_obj) = page_dict.get(b"Resources") {
-            if let Object::Reference(res_id) = res_obj {
-                Some(*res_id)
-            } else {
-                None
-            }
+        if let Ok(Object::Reference(res_id)) = page_dict.get(b"Resources") {
+            Some(*res_id)
         } else {
             None
         }
@@ -643,26 +611,22 @@ fn cleanup_page_properties(doc: &mut Document, page_id: ObjectId, ocg_ids: &[Obj
 
         if !props_to_remove.is_empty() {
             if let Ok(page_dict) = doc.get_dictionary_mut(page_id) {
-                if let Ok(res_obj) = page_dict.get_mut(b"Resources") {
-                    if let Object::Dictionary(res_dict) = res_obj {
-                        if let Ok(props_obj) = res_dict.get_mut(b"Properties") {
-                            if let Object::Dictionary(props_dict) = props_obj {
-                                for key in &props_to_remove {
-                                    props_dict.remove(key);
-                                    log::debug!(
-                                        "Removed dangling /Properties/{} from page {:?}",
-                                        String::from_utf8_lossy(key),
-                                        page_id
-                                    );
-                                }
-                                if props_dict.is_empty() {
-                                    res_dict.remove(b"Properties");
-                                    log::debug!(
-                                        "Removed empty /Properties from page {:?} resources",
-                                        page_id
-                                    );
-                                }
-                            }
+                if let Ok(Object::Dictionary(res_dict)) = page_dict.get_mut(b"Resources") {
+                    if let Ok(Object::Dictionary(props_dict)) = res_dict.get_mut(b"Properties") {
+                        for key in &props_to_remove {
+                            props_dict.remove(key);
+                            log::debug!(
+                                "Removed dangling /Properties/{} from page {:?}",
+                                String::from_utf8_lossy(key),
+                                page_id
+                            );
+                        }
+                        if props_dict.is_empty() {
+                            res_dict.remove(b"Properties");
+                            log::debug!(
+                                "Removed empty /Properties from page {:?} resources",
+                                page_id
+                            );
                         }
                     }
                 }
@@ -674,9 +638,33 @@ fn cleanup_page_properties(doc: &mut Document, page_id: ObjectId, ocg_ids: &[Obj
 /// Collect /Properties keys that reference any of the deleted OCG ids.
 fn collect_dangling_property_keys(resources_obj: &Object, ocg_ids: &[ObjectId]) -> Vec<Vec<u8>> {
     if let Object::Dictionary(res_dict) = resources_obj {
-        if let Ok(props_obj) = res_dict.get(b"Properties") {
-            if let Object::Dictionary(props_dict) = props_obj {
-                return props_dict
+        if let Ok(Object::Dictionary(props_dict)) = res_dict.get(b"Properties") {
+            return props_dict
+                .iter()
+                .filter_map(|(k, v)| {
+                    if let Object::Reference(ref_id) = v {
+                        if ocg_ids.contains(ref_id) {
+                            Some(k.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+        }
+    }
+    vec![]
+}
+
+/// Clean up /Properties in an indirect Resources object.
+fn cleanup_properties_in_dict(doc: &mut Document, resources_id: ObjectId, ocg_ids: &[ObjectId]) {
+    // First pass: collect keys to remove (immutable borrow)
+    let keys_to_remove: Vec<Vec<u8>> =
+        if let Ok(Object::Dictionary(res_dict)) = doc.get_object(resources_id) {
+            if let Ok(Object::Dictionary(props_dict)) = res_dict.get(b"Properties") {
+                props_dict
                     .iter()
                     .filter_map(|(k, v)| {
                         if let Object::Reference(ref_id) = v {
@@ -689,72 +677,35 @@ fn collect_dangling_property_keys(resources_obj: &Object, ocg_ids: &[ObjectId]) 
                             None
                         }
                     })
-                    .collect();
-            }
-        }
-    }
-    vec![]
-}
-
-/// Clean up /Properties in an indirect Resources object.
-fn cleanup_properties_in_dict(doc: &mut Document, resources_id: ObjectId, ocg_ids: &[ObjectId]) {
-    // First pass: collect keys to remove (immutable borrow)
-    let keys_to_remove: Vec<Vec<u8>> = if let Ok(res_obj) = doc.get_object(resources_id) {
-        if let Object::Dictionary(res_dict) = res_obj {
-            if let Ok(props_obj) = res_dict.get(b"Properties") {
-                if let Object::Dictionary(props_dict) = props_obj {
-                    props_dict
-                        .iter()
-                        .filter_map(|(k, v)| {
-                            if let Object::Reference(ref_id) = v {
-                                if ocg_ids.contains(ref_id) {
-                                    Some(k.clone())
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        })
-                        .collect()
-                } else {
-                    vec![]
-                }
+                    .collect()
             } else {
                 vec![]
             }
         } else {
             vec![]
-        }
-    } else {
-        vec![]
-    };
+        };
 
     if keys_to_remove.is_empty() {
         return;
     }
 
     // Second pass: mutate (mutable borrow)
-    if let Ok(res_obj) = doc.get_object_mut(resources_id) {
-        if let Object::Dictionary(res_dict) = res_obj {
-            if let Ok(props_obj) = res_dict.get_mut(b"Properties") {
-                if let Object::Dictionary(props_dict) = props_obj {
-                    for key in &keys_to_remove {
-                        props_dict.remove(key);
-                        log::debug!(
-                            "Removed dangling /Properties/{} from resources {:?}",
-                            String::from_utf8_lossy(key),
-                            resources_id
-                        );
-                    }
-                    if props_dict.is_empty() {
-                        res_dict.remove(b"Properties");
-                        log::debug!(
-                            "Removed empty /Properties from resources {:?}",
-                            resources_id
-                        );
-                    }
-                }
+    if let Ok(Object::Dictionary(res_dict)) = doc.get_object_mut(resources_id) {
+        if let Ok(Object::Dictionary(props_dict)) = res_dict.get_mut(b"Properties") {
+            for key in &keys_to_remove {
+                props_dict.remove(key);
+                log::debug!(
+                    "Removed dangling /Properties/{} from resources {:?}",
+                    String::from_utf8_lossy(key),
+                    resources_id
+                );
+            }
+            if props_dict.is_empty() {
+                res_dict.remove(b"Properties");
+                log::debug!(
+                    "Removed empty /Properties from resources {:?}",
+                    resources_id
+                );
             }
         }
     }

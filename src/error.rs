@@ -24,6 +24,10 @@ pub enum PdfsaniError {
     #[error("Failed to read from stdin: {0}")]
     StdinError(#[source] std::io::Error),
 
+    /// Input data is empty
+    #[error("Input PDF is empty (0 bytes)")]
+    EmptyInput,
+
     /// Failed to write output file
     #[error("Failed to write output file '{path}': {source}")]
     WriteError {

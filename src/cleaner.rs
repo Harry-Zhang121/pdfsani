@@ -402,9 +402,7 @@ fn clean_page_content(
             }
             "EMC" => {
                 if in_ocg_block {
-                    if ocg_depth > 0 {
-                        ocg_depth -= 1;
-                    }
+                    ocg_depth = ocg_depth.saturating_sub(1);
                     if ocg_depth == 0 {
                         in_ocg_block = false;
                         log::debug!("Exited OCG block");
@@ -517,7 +515,7 @@ fn clean_page_content(
                     bump_stats(stats, &reason);
                     log::debug!("Tj: dropping hidden text ({:?})", reason);
                     // Emit nothing — operator is suppressed
-                } else if op.operands.len() >= 1 {
+                } else if !op.operands.is_empty() {
                     let mut new_op = op;
                     stats.zwc_removed += sanitize_string_object(&mut new_op.operands[0]);
                     out_ops.push(new_op);
@@ -533,7 +531,7 @@ fn clean_page_content(
                 if let Some(reason) = check_visibility(&gs, media_box, in_ocg_block) {
                     bump_stats(stats, &reason);
                     log::debug!("TJ: dropping hidden text ({:?})", reason);
-                } else if op.operands.len() >= 1 {
+                } else if !op.operands.is_empty() {
                     let mut new_op = op;
                     if let Some(Object::Array(arr)) = new_op.operands.first_mut() {
                         for item in arr.iter_mut() {
@@ -558,7 +556,7 @@ fn clean_page_content(
                 if let Some(reason) = check_visibility(&gs, media_box, in_ocg_block) {
                     bump_stats(stats, &reason);
                     log::debug!("': dropping hidden text ({:?})", reason);
-                } else if op.operands.len() >= 1 {
+                } else if !op.operands.is_empty() {
                     let mut new_op = op;
                     stats.zwc_removed += sanitize_string_object(&mut new_op.operands[0]);
                     out_ops.push(new_op);
