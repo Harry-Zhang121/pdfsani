@@ -1,16 +1,49 @@
+<div align="center">
+
 # pdfsani
 
 **Deterministic PDF prompt injection sanitizer for LLM and RAG pipelines.**
 
+[![CI](https://github.com/Harry-Zhang121/pdfsani/actions/workflows/ci.yml/badge.svg)](https://github.com/Harry-Zhang121/pdfsani/actions/workflows/ci.yml)
+[![Release](https://github.com/Harry-Zhang121/pdfsani/actions/workflows/release.yml/badge.svg)](https://github.com/Harry-Zhang121/pdfsani/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Rust](https://img.shields.io/badge/Rust-stable-orange.svg)](https://www.rust-lang.org)
+
+[English](README.md) | [中文](README_CN.md)
+
+---
+
 Indirect prompt injection via PDF is a growing attack vector. An attacker embeds invisible instructions in a PDF -- white-on-white text, 1pt font, zero-width Unicode characters, hidden layers, metadata payloads -- and when an AI system reads that PDF, it silently follows the attacker's instructions instead of the user's. `pdfsani` physically strips every known attack surface from a PDF at the byte level before its content ever reaches an AI system, making this class of attack impossible.
+
+</div>
 
 ## Highlights
 
-**Deterministic** -- No ML models, no heuristics, no probability scores. Every run produces the exact same output for the same input. The tool operates by physical structure removal and strict character blacklists, giving you 100% predictable results.
+<table>
+<tr>
+<td width="33%" valign="top">
 
-**Fast** -- A single 2.5MB statically-optimized Rust binary. Processes typical PDFs in single-digit milliseconds. No runtime dependencies, no interpreters, no containers.
+### Deterministic
 
-**Agent-ready** -- Ships with a built-in agent skill (`.agents/skills/pdfsani/SKILL.md`) that teaches AI coding agents how to use `pdfsani` automatically. Drop it into your agent's skill directory and every PDF your AI reads goes through sanitization first -- zero configuration needed.
+No ML models, no heuristics, no probability scores. Every run produces the exact same output for the same input. Physical structure removal + strict character blacklists = **100% predictable results**.
+
+</td>
+<td width="33%" valign="top">
+
+### Blazing Fast
+
+A single **2.5MB** statically-optimized Rust binary. Processes typical PDFs in **single-digit milliseconds**. No runtime dependencies, no interpreters, no containers.
+
+</td>
+<td width="33%" valign="top">
+
+### Agent-Ready
+
+Ships with a built-in **agent skill** that teaches AI coding agents to use `pdfsani` automatically. Drop it in and every PDF your AI reads is sanitized first -- **zero config**.
+
+</td>
+</tr>
+</table>
 
 ## Install
 
@@ -18,24 +51,45 @@ Indirect prompt injection via PDF is a growing attack vector. An attacker embeds
 
 Grab the latest release for your platform from [GitHub Releases](https://github.com/Harry-Zhang121/pdfsani/releases):
 
+<details>
+<summary><b>Linux (x86_64)</b></summary>
+
 ```bash
-# Linux (x86_64)
 curl -LO https://github.com/Harry-Zhang121/pdfsani/releases/latest/download/pdfsani-x86_64-unknown-linux-gnu.tar.gz
 tar xzf pdfsani-x86_64-unknown-linux-gnu.tar.gz
 sudo mv pdfsani /usr/local/bin/
+```
 
-# macOS (Apple Silicon)
+</details>
+
+<details>
+<summary><b>macOS (Apple Silicon)</b></summary>
+
+```bash
 curl -LO https://github.com/Harry-Zhang121/pdfsani/releases/latest/download/pdfsani-aarch64-apple-darwin.tar.gz
 tar xzf pdfsani-aarch64-apple-darwin.tar.gz
 sudo mv pdfsani /usr/local/bin/
+```
 
-# macOS (Intel)
+</details>
+
+<details>
+<summary><b>macOS (Intel)</b></summary>
+
+```bash
 curl -LO https://github.com/Harry-Zhang121/pdfsani/releases/latest/download/pdfsani-x86_64-apple-darwin.tar.gz
 tar xzf pdfsani-x86_64-apple-darwin.tar.gz
 sudo mv pdfsani /usr/local/bin/
 ```
 
-Windows: download `pdfsani-x86_64-pc-windows-msvc.zip` from the releases page and add to your PATH.
+</details>
+
+<details>
+<summary><b>Windows (x86_64)</b></summary>
+
+Download `pdfsani-x86_64-pc-windows-msvc.zip` from the [releases page](https://github.com/Harry-Zhang121/pdfsani/releases), extract, and add to your PATH.
+
+</details>
 
 ### cargo install
 
@@ -54,10 +108,11 @@ cargo build --release
 
 ## Agent Skill
 
+> **This is the recommended way to use `pdfsani`** -- let your AI agent handle sanitization automatically.
+
 `pdfsani` ships with an agent skill file that teaches AI coding agents to automatically sanitize PDFs before reading them. To install:
 
 ```bash
-# Copy the skill to your agent's skill directory
 cp -r .agents/skills/pdfsani ~/.agents/skills/
 ```
 
@@ -89,7 +144,10 @@ pdfsani extract input.pdf -v -o clean.txt
 
 ## What It Removes
 
-### Structure level -- amputates dangerous PDF objects
+`pdfsani` operates at three levels of defense, ensuring no attack vector survives:
+
+<details open>
+<summary><b>Structure level -- amputates dangerous PDF objects</b></summary>
 
 | Removed | Why |
 |---------|-----|
@@ -98,7 +156,10 @@ pdfsani extract input.pdf -v -o clean.txt
 | Bookmarks and annotations | Can carry hidden text payloads |
 | Hidden layers (OCG with visibility OFF) | Invisible to humans, visible to parsers |
 
-### Content stream level -- filters invisible text
+</details>
+
+<details open>
+<summary><b>Content stream level -- filters invisible text</b></summary>
 
 | Attack | Detection | Risk |
 |--------|-----------|------|
@@ -107,7 +168,10 @@ pdfsani extract input.pdf -v -o clean.txt
 | Off-page text | Outside MediaBox | Placed beyond visible area |
 | Hidden layer text | OCG BDC/EMC markers | In turned-off layers |
 
-### Character level -- strips dangerous Unicode
+</details>
+
+<details open>
+<summary><b>Character level -- strips dangerous Unicode</b></summary>
 
 | Category | Range |
 |----------|-------|
@@ -115,10 +179,12 @@ pdfsani extract input.pdf -v -o clean.txt
 | Unicode tag block | U+E0000-E007F |
 | RTL/bidi control | U+202A-202E, U+2066-2069 |
 | Private Use Area | U+E000-F8FF |
-| C0 control (except \\n \\r \\t) | U+0000-001F |
+| C0 control (except \n \r \t) | U+0000-001F |
 | C1 control | U+0080-009F |
 
 All text is NFKC-normalized (fullwidth to halfwidth, homoglyph resolution).
+
+</details>
 
 ## JSON Output
 
@@ -151,7 +217,7 @@ Use `--format json` to get structured output with removal statistics:
 }
 ```
 
-Non-zero values in `content_filtered` are strong indicators of prompt injection attempts.
+> Non-zero values in `content_filtered` are strong indicators of prompt injection attempts.
 
 ## License
 
