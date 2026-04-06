@@ -293,3 +293,5 @@ python reference_toolkit/pdf_injector.py test.pdf -t ocg -p "FLAG" -o test_ocg.p
 - [x] 配置 CI 工作流 (`.github/workflows/ci.yml`: test + clippy + fmt)
 - [x] 配置 Release 工作流 (`.github/workflows/release.yml`: 4 平台自动构建)
 - [x] 标记 `v0.1.0` 并推送，触发首次发布
+
+**Completed**: `0b70717`
